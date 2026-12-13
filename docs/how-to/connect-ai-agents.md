@@ -48,6 +48,19 @@ printf '%s\n%s\n' \
 
 Expected result: two JSON-RPC response lines where `id: 2` lists `eval`, `inspect`, `tx`, and `export`.
 
+### Pi Coding Agent
+
+With a Pi version that has the built-in `mcp` command (tested with Pi 1.10.0), run:
+
+```bash
+pi mcp add sculta -- npx -y -p sculta-3d@0.4.6 sculta-mcp
+pi mcp list
+```
+
+This adds a user-level entry; see [Pi's MCP guide](https://docs.pi.dev/latest/mcp) for project-local configuration. The example pins the tested Sculta release; use a newer release explicitly when needed. The list should report `sculta: connected` with `eval`, `inspect`, `tx`, and `export`, without making a model call. Restart Pi or run `/reload` if a session is already open.
+
+For shell-only use, pass the `SKILL.md` from the matching Sculta release to `pi --skill /path/to/SKILL.md` and invoke `/skill:sculta`. This is an alternative to registering the MCP server.
+
 ## Token-efficient agent sessions (batching, checkpoints, and progressive topic specs)
 
 1. **Batch complete parts or assemblies into 1–2 `eval` calls** with `{"code": "...", "strict": true}`. Scalar variables persist across MCP `eval` calls (and roll back with `tx`), `def name(p1, p2=default) = expr` and `[expr for i in range(n)]` avoid repetitive code, `_`-prefixed mesh variables (`_tmp = ...`) stay local without polluting `scene.parts`, and `del("name")` removes obsolete parts. If any statement fails or violates watertightness (`WT!=ok`, `NM>0`, `NaN`, or degenerate volume), Sculta automatically rolls back both geometry and scalars.
