@@ -1,4 +1,4 @@
-//! Report each dropped texture feature once, and only for materials used by the import.
+//! Report each dropped feature once, and only for the primitives being imported.
 use sculta_core::import::GlbImportWarnings;
 use sculta_core::Scene;
 use serde_json::{json, Value};
@@ -27,6 +27,37 @@ fn warning(scene: &Scene, name: &str) -> Option<String> {
         .load_asset_mesh_with_warnings(name, None, &mut warnings)
         .expect("load GLB");
     warnings.message()
+}
+
+#[test]
+fn warn_once_when_importing_base_positions_instead_of_a_morphed_shape() {
+    let bin: Vec<u8> = [0.0_f32, 0., 0., 1., 0., 0., 0., 1., 0.]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let mut doc = json!({
+        "asset":{"version":"2.0"},
+        "scene":0,"scenes":[{"nodes":[0]},{"nodes":[1,2]}],
+        "nodes":[{"mesh":0},{"mesh":1},{"mesh":1,"translation":[3,0,0]}],
+        "buffers":[{"byteLength":36}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                      "min":[0,0,0],"max":[1,1,0]}],
+        "meshes":[
+            {"primitives":[{"attributes":{"POSITION":0}}]},
+            {"primitives":[{"attributes":{"POSITION":0},"targets":[{"POSITION":0}]}],
+             "weights":[1.0]}
+        ]
+    });
+    let mut scene = Scene::new();
+    scene.insert_asset("inactive.glb", glb_with_json(&doc, &bin));
+    assert_eq!(warning(&scene, "inactive.glb"), None);
+    doc["scene"] = json!(1);
+    scene.insert_asset("active.glb", glb_with_json(&doc, &bin));
+    assert_eq!(
+        warning(&scene, "active.glb").as_deref(),
+        Some("GLB features not kept on import: position morph targets (base shape loaded, bake the pose before measuring)")
+    );
 }
 
 #[test]

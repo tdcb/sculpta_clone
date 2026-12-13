@@ -665,7 +665,7 @@ fn rigid_frame(m: [[f64; 4]; 4], yup: bool) -> Option<crate::instancing::Trs> {
     Some(frame)
 }
 
-/// Distinct texture losses from the primitives actually loaded, in encounter order.
+/// Distinct feature losses from the primitives actually loaded, in encounter order.
 #[derive(Default)]
 pub struct GlbImportWarnings(Vec<&'static str>);
 
@@ -1196,6 +1196,11 @@ pub(crate) fn read_glb_geometry(
                 });
             let mat_slot = mat.map(|(slot, _)| slot);
             let uv_xf = mat.map_or(texture_transform(None), |(_, xf)| xf);
+            if prim["targets"].as_array().is_some_and(|targets| {
+                targets.iter().any(|target| target.get("POSITION").is_some())
+            }) {
+                warnings.record("position morph targets (base shape loaded, bake the pose before measuring)");
+            }
             if prim["attributes"].as_object().is_some_and(|attrs| {
                 attrs.keys().any(|key| key.starts_with("TEXCOORD_") && key != "TEXCOORD_0")
             }) {
