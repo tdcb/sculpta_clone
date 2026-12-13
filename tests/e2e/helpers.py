@@ -827,8 +827,9 @@ def inspect_3mf(path: pathlib.Path) -> dict[str, Any]:
                         obj_verts.append((float(sub.attrib["x"]), float(sub.attrib["y"]), float(sub.attrib["z"])))
                     elif sub_tag == "component":
                         c_oid = sub.attrib.get("objectid")
-                        if c_oid:
-                            obj_comps.append((c_oid, _parse_3mf_transform(sub.attrib.get("transform"))))
+                        if not c_oid:
+                            raise AssertionError("3MF component missing objectid")
+                        obj_comps.append((c_oid, _parse_3mf_transform(sub.attrib.get("transform"))))
                 if oid:
                     objects_by_id[oid] = {"vertices": obj_verts, "components": obj_comps}
             elif tag_local == "basematerials":
@@ -851,8 +852,10 @@ def inspect_3mf(path: pathlib.Path) -> dict[str, Any]:
             seen: set[str],
             out_pts: list[tuple[float, float, float]],
         ) -> None:
-            if oid in seen or oid not in objects_by_id:
-                return
+            if oid in seen:
+                raise AssertionError(f"Cyclic 3MF component reference to {oid}")
+            if oid not in objects_by_id:
+                raise AssertionError(f"Unknown 3MF object reference {oid}")
             seen.add(oid)
             obj_data = objects_by_id[oid]
             for pt in obj_data["vertices"]:
@@ -868,15 +871,16 @@ def inspect_3mf(path: pathlib.Path) -> dict[str, Any]:
 
         world_pts: list[tuple[float, float, float]] = []
         for item_oid, item_mat in build_items:
-            if item_oid and item_oid in objects_by_id:
-                _collect_transformed_pts(item_oid, item_mat, set(), world_pts)
+            if not item_oid:
+                raise AssertionError("3MF build item missing objectid")
+            before = len(world_pts)
+            _collect_transformed_pts(item_oid, item_mat, set(), world_pts)
+            if len(world_pts) == before:
+                raise AssertionError(f"3MF build item {item_oid} contains no geometry")
 
-        if world_pts:
-            wxs = [p[0] for p in world_pts]
-            wys = [p[1] for p in world_pts]
-            wzs = [p[2] for p in world_pts]
-        else:
-            wxs, wys, wzs = xs, ys, zs
+        wxs = [p[0] for p in world_pts]
+        wys = [p[1] for p in world_pts]
+        wzs = [p[2] for p in world_pts]
 
         bbox_min = [min(wxs), min(wys), min(wzs)]
         bbox_max = [max(wxs), max(wys), max(wzs)]
