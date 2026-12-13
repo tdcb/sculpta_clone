@@ -163,8 +163,8 @@ fn pipe_deform_refines_only_faces_that_cross_the_axis() {
 #[test]
 fn pipe_rejects_a_second_expression_on_the_same_line() {
     for (src, tok) in [
-        ("x = 5 [2]", "'['"),
-        ("def p(a) = (a, 0, 1)\nz = p(30)[2]", "'['"),
+        ("x = 5 (2)", "'('"),
+        ("def p(a) = (a, 0, 1)\nz = p(30) 2", "number '2'"),
         ("a = box(1,1,1) box(2,2,2)", "identifier 'box'"),
         ("box(1,1,1) sphere(1)", "identifier 'sphere'"),
     ] {
@@ -172,8 +172,12 @@ fn pipe_rejects_a_second_expression_on_the_same_line() {
         assert!(e.contains("unexpected") && e.contains(tok) && e.contains("end of statement"), "{src:?} -> {e}");
         assert!(e.lines().count() == 1, "one-line message expected: {e}");
     }
-    let e = pipe_err("a = box(1,1,1)\nz = (1, 2, 3)[2]");
+    let e = pipe_err("a = box(1,1,1)\nz = (1, 2, 3) 4");
     assert!(e.starts_with("line 2:"), "{e}");
+    // `[` after a value indexes it now; the whole tuple is never assigned.
+    let mut s = Scene::new();
+    eval_script(&mut s, Dialect::Pipe, "def p(a) = (a, 0, 1)\nz = p(30)[2]").unwrap();
+    assert_eq!(s.get_scalar("z"), Some(1.0));
 
     // A newline or ';' still separates statements, and a rejected line rolls back.
     let mut s = Scene::new();

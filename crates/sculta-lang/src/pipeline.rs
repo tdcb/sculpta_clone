@@ -1702,10 +1702,42 @@ impl<'a> Parser<'a> {
             self.bump();
             self.parse_unary()
         } else {
-            self.parse_atom()
+            self.parse_atom().and_then(|v| self.parse_index(v))
         };
         self.leave();
         res
+    }
+
+    /// `xs[i]`, `xs[i][j]`: element `i` of a list or tuple, counting from 0; a negative `i`
+    /// counts from the end.
+    fn parse_index(&mut self, mut v: Val) -> Result<Val, String> {
+        while matches!(self.peek(), Tok::LBracket) {
+            let line = self.line();
+            self.bump();
+            let i = self.parse_pipe()?;
+            self.expect(&Tok::RBracket)?;
+            let ctx = format!("line {line}: index");
+            let i = i.as_num(&ctx)?;
+            let Val::List(items) = v else {
+                return Err(format!("{ctx}: expected a list or tuple before '['"));
+            };
+            if i.fract() != 0.0 {
+                return Err(format!("{ctx}: expected a whole number, got {i}"));
+            }
+            let n = items.len() as f64;
+            let k = if i < 0.0 { i + n } else { i };
+            if !(0.0..n).contains(&k) {
+                return Err(format!(
+                    "{ctx}: {i} is out of range for {} items",
+                    items.len()
+                ));
+            }
+            v = items
+                .into_iter()
+                .nth(k as usize)
+                .expect("index checked against len");
+        }
+        Ok(v)
     }
 
     fn parse_atom(&mut self) -> Result<Val, String> {

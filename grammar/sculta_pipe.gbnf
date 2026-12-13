@@ -11,7 +11,8 @@ pipe-call  ::= pipe-op "(" ws-nl arg-list? ws-nl ")"
 
 add-expr   ::= mul-expr (ws ("+" | "-") ws mul-expr)*
 mul-expr   ::= unary-expr (ws ("*" | "//" | "/" | "%") ws unary-expr)*
-unary-expr ::= ("+" | "-") ws unary-expr | atom
+unary-expr ::= ("+" | "-") ws unary-expr | atom index*
+index      ::= "[" ws-nl expr ws-nl "]"
 
 atom       ::= call
              | tuple-or-paren
