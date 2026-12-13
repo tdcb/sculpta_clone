@@ -354,3 +354,126 @@ fn vcolor_validation_errors() {
     assert!(op_vcolor(&cube, &VColorParams { ao: -0.1, ..Default::default() }).is_err());
     assert!(op_vcolor(&cube, &VColorParams { sun: Some(Vec3::ZERO), ..Default::default() }).is_err());
 }
+
+#[test]
+fn vcolor_ramp_uses_model_units_and_is_deterministic() {
+    let sphere = make_sphere(1.0, 16, 8, 1);
+    let stops = vec![
+        (-0.5f32, [0.9, 0.1, 0.1, 0.25]),
+        (0.0, [0.1, 0.8, 0.2, 0.5]),
+        (0.5, [0.1, 0.2, 1.0, 1.0]),
+    ];
+    let params = VColorParams { ramp: stops.clone(), axis: 2, ..Default::default() };
+    let painted = op_vcolor(&sphere, &params).expect("ramp vcolor");
+    let inv = MeshInvariants::compute(&painted);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "inv={inv:?}");
+
+    // Stops are absolute model units: interpolate between them, clamp outside.
+    let expected = |z: f32| -> [f32; 4] {
+        if z <= stops[0].0 {
+            return stops[0].1;
+        }
+        if z >= stops[2].0 {
+            return stops[2].1;
+        }
+        let (p0, c0, p1, c1) = if z <= stops[1].0 {
+            (stops[0].0, stops[0].1, stops[1].0, stops[1].1)
+        } else {
+            (stops[1].0, stops[1].1, stops[2].0, stops[2].1)
+        };
+        let t = (z - p0) / (p1 - p0);
+        [0, 1, 2, 3].map(|k| c0[k] + (c1[k] - c0[k]) * t)
+    };
+    let (mut saw_low, mut saw_mid, mut saw_high) = (false, false, false);
+    for f in &painted.faces {
+        assert_eq!(f.colors.len(), f.verts.len());
+        for (&vi, &c) in f.verts.iter().zip(&f.colors) {
+            let z = painted.verts[vi].z as f32;
+            let want = expected(z);
+            assert!(
+                (0..4).all(|k| (c[k] - want[k]).abs() < 1e-5),
+                "z={z}: {c:?} vs {want:?}"
+            );
+            saw_low |= z < -0.5;
+            saw_mid |= z.abs() < 1e-6;
+            saw_high |= z > 0.5;
+        }
+    }
+    assert!(saw_low && saw_mid && saw_high, "the sphere spans every ramp segment");
+    // Alpha interpolates like RGB: 0.25 -> 0.5 at the equator.
+    let equator_alpha = painted
+        .faces
+        .iter()
+        .flat_map(|f| f.verts.iter().zip(&f.colors))
+        .find(|(&vi, _)| painted.verts[vi].z.abs() < 1e-6)
+        .map(|(_, c)| c[3])
+        .expect("equator corner");
+    assert!((equator_alpha - 0.5).abs() < 1e-5, "equator alpha {equator_alpha}");
+
+    // Same input twice gives the same mesh (and the same GLB bytes).
+    let again = op_vcolor(&sphere, &params).expect("ramp vcolor again");
+    assert_eq!(painted.verts, again.verts);
+    let colors = |m: &PolyMesh| m.faces.iter().map(|f| f.colors.clone()).collect::<Vec<_>>();
+    assert_eq!(colors(&painted), colors(&again));
+    assert_eq!(
+        write_glb_bytes(&painted, true).unwrap(),
+        write_glb_bytes(&again, true).unwrap()
+    );
+}
+
+#[test]
+fn vcolor_ramp_shared_position_is_a_sharp_edge() {
+    let sphere = make_sphere(1.0, 16, 8, 1);
+    let stops = vec![
+        (-1.0, [1.0, 0.0, 0.0, 1.0]),
+        (0.0, [0.0, 1.0, 0.0, 1.0]),
+        (0.0, [0.0, 0.0, 1.0, 1.0]),
+        (1.0, [1.0, 1.0, 1.0, 1.0]),
+    ];
+    let painted = op_vcolor(
+        &sphere,
+        &VColorParams { ramp: stops, axis: 2, ..Default::default() },
+    )
+    .expect("sharp ramp");
+    let (mut below, mut above, mut at) = (false, false, false);
+    for f in &painted.faces {
+        for (&vi, c) in f.verts.iter().zip(&f.colors) {
+            let z = painted.verts[vi].z;
+            if z < -0.1 && z > -0.99 {
+                below = true;
+                assert!(c[1] > c[2], "below the edge stays on the green side: {c:?}");
+            } else if z > 0.1 && z < 0.9 {
+                above = true;
+                assert!(c[2] > c[1], "above the edge is the blue side: {c:?}");
+            } else if z.abs() < 1e-6 {
+                at = true;
+                assert_eq!(*c, [0.0, 0.0, 1.0, 1.0], "the later stop wins exactly at the edge");
+            }
+        }
+    }
+    assert!(below && above && at, "the sphere has corners on both sides and at the edge");
+}
+
+#[test]
+fn vcolor_ramp_validation_errors() {
+    let cube = make_box(1.0, 1.0, 1.0, 1);
+    let red = [1.0f32, 0.0, 0.0, 1.0];
+    let blue = [0.0f32, 0.0, 1.0, 1.0];
+    let err = |params: VColorParams| op_vcolor(&cube, &params).expect_err("ramp error");
+    let one = err(VColorParams { ramp: vec![(0.0, red)], ..Default::default() });
+    assert!(one.contains("ramp needs at least 2 stops (got 1)"), "{one}");
+    let nan = err(VColorParams { ramp: vec![(0.0, red), (f32::NAN, blue)], ..Default::default() });
+    assert!(nan.contains("ramp positions must be finite"), "{nan}");
+    let down = err(VColorParams { ramp: vec![(1.0, red), (0.0, blue)], ..Default::default() });
+    assert!(
+        down.contains("ramp positions must not decrease (stop 2 at 0 is below stop 1 at 1)"),
+        "{down}"
+    );
+    let both = err(VColorParams {
+        ramp: vec![(0.0, red), (1.0, blue)],
+        low: Some(red),
+        high: Some(blue),
+        ..Default::default()
+    });
+    assert!(both.contains("use ramp= or low=/high=, not both"), "{both}");
+}

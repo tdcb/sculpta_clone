@@ -126,7 +126,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
 - **Advanced Topics (load via `sculta spec --topic <name>` or MCP `inspect({ topic })`):**
   - `deform`: `solidify(t, offset=-1.0, open_top=false)`, `deform("bend"|"twist"|"taper"|"curve"|"lattice", ...)`
   - `curves`: `bezier([...])`, `nurbs([...])`, `sweep(profile2d, path3d, scale_end=, twist=)`
-  - `uv` covers `smooth(angle=35)`, `flat()`, `unwrap()`, `tangents()`, `vcolor(color=(0.2,0.5,0.8))` (GLB `COLOR_0`) and `decimate(ratio=)`.
+  - `uv` covers `smooth(angle=35)`, `flat()`, `unwrap()`, `tangents()`, `vcolor(color=(0.2,0.5,0.8))` or `vcolor(ramp=[(0,(0.2,0.5,0.2)), (8,(0.9,0.8,0.5))])` (GLB `COLOR_0`) and `decimate(ratio=)`.
   - `remesh`: `remesh(voxel_size=)`, `bisect(normal=, offset=)`
   - `scene` covers parent nodes (`part | group("roof/panels")`), `pivot("base")` and copies sharing one mesh (`inst(_tile, at=[(0,0,0),(2,0,0)], group="roof/panels")`). Export all copies with `--scene` / `scene: true` across `.glb`, `.blend`, `.obj`, `.3mf`, `.stl`, `.step`, `.png`, `.svg`
 

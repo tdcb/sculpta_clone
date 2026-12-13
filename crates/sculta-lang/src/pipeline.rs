@@ -341,6 +341,29 @@ impl Val {
             )),
         }
     }
+    fn as_ramp(&self, ctx: &str) -> Result<Vec<(f32, [f32; 4])>, String> {
+        let want = || {
+            format!(
+                "{ctx}: ramp= takes a list of (position, color) pairs, such as \
+                 [(0, (0.3, 0.5, 0.2)), (8, (0.95, 0.95, 0.95))]"
+            )
+        };
+        match self {
+            Val::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    match it {
+                        Val::List(pair) if pair.len() == 2 => {
+                            out.push((pair[0].as_num(ctx)? as f32, pair[1].as_rgba(ctx)?));
+                        }
+                        _ => return Err(want()),
+                    }
+                }
+                Ok(out)
+            }
+            _ => Err(want()),
+        }
+    }
     fn as_vec3_list(&self, ctx: &str) -> Result<Vec<Vec3>, String> {
         match self {
             // Three elements with no tuple among them can only be one point, so a wrong
@@ -1026,8 +1049,8 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "tangents" => &["mode", "origin", "at", "axis"],
         "decal_anchor" | "anchor" => &["name", "size", "at", "origin", "normal", "up", "mode"],
         "vcolor" | "bake_color" => &[
-            "color", "low", "high", "axis", "sun", "shadow", "ambient", "steps", "ao", "faces",
-            "multiply",
+            "color", "low", "high", "ramp", "axis", "sun", "shadow", "ambient", "steps", "ao",
+            "faces", "multiply",
         ],
         "remesh" => &["voxel_size", "size"],
         "bisect" => &["normal", "offset", "clear_inner"],
@@ -4213,6 +4236,10 @@ impl<'a> Parser<'a> {
             }
             "vcolor" | "bake_color" => {
                 let mut params = sculta_core::ops::VColorParams::default();
+                let ramp = kw.get("ramp");
+                if ramp.is_some() && (kw.contains_key("low") || kw.contains_key("high")) {
+                    return Err(format!("{ctx}: use ramp= or low=/high=, not both"));
+                }
                 if let Some(cv) = kw.get("color").or_else(|| pos.first()) {
                     params.color = Some(cv.as_rgba(&ctx)?);
                 }
@@ -4226,6 +4253,9 @@ impl<'a> Parser<'a> {
                     return Err(format!(
                         "{ctx}: gradient requires both low= and high= colors"
                     ));
+                }
+                if let Some(rv) = ramp {
+                    params.ramp = rv.as_ramp(&ctx)?;
                 }
                 if let Some(axv) = kw.get("axis") {
                     let s = axv.as_str(&ctx)?;

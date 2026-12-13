@@ -854,3 +854,30 @@ fn box_errors_state_the_exclusive_dimension_minimum() {
         assert!(err.contains("sx=") && err.contains("sy=") && err.contains("sz="), "{err}");
     }
 }
+
+#[test]
+fn pipe_vcolor_ramp_parses_stops_and_rejects_bad_lists() {
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "relief = box(1,1,4) | vcolor(ramp=[(-10, (1,0,0)), (0, (0,1,0)), (10, (0,0,1))], axis=z)",
+    )
+    .expect("ramp vcolor in pipe");
+    let relief = s.get_part("relief").expect("relief");
+    assert!(relief.faces.iter().all(|f| f.colors.len() == f.verts.len()));
+
+    let err = pipe_err("p = box(1,1,1) | vcolor(ramp=[(0, (1,0,0))])");
+    assert!(err.contains("at least 2 stops"), "{err}");
+    let err = pipe_err("p = box(1,1,1) | vcolor(ramp=[(1, (1,0,0)), (0, (0,1,0))])");
+    assert!(err.contains("must not decrease"), "{err}");
+    let err = pipe_err(
+        "p = box(1,1,1) | vcolor(ramp=[(0, (1,0,0)), (1, (0,1,0))], low=(1,0,0), high=(0,0,1))",
+    );
+    assert!(err.contains("use ramp= or low=/high=, not both"), "{err}");
+    for bad in ["ramp=[0, 1]", "ramp=[(0, (1,0,0)), 1]", "ramp=3"] {
+        let err = pipe_err(&format!("p = box(1,1,1) | vcolor({bad})"));
+        assert!(err.contains("list of (position, color) pairs"), "{bad}: {err}");
+    }
+}
