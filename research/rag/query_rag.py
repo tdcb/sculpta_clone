@@ -437,11 +437,20 @@ def query_kb(
             q_tf: dict[str, int] = {}
             for t in tfidf_tokens:
                 q_tf[t] = q_tf.get(t, 0) + 1
-            placeholders = ",".join("?" for _ in q_tf)
-            term_rows = conn.execute(
-                f"SELECT term_id, term, idf FROM vocab_idf WHERE term IN ({placeholders})",
-                list(q_tf.keys()),
-            ).fetchall()
+            # Older SQLite builds allow only 999 parameters. A caller can lower
+            # the connection limit further. Keep one global vector and norm.
+            batch = 900
+            if hasattr(conn, "getlimit"):
+                batch = min(batch, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+            terms = list(q_tf)
+            term_rows = []
+            for start in range(0, len(terms), batch):
+                group = terms[start:start + batch]
+                placeholders = ",".join("?" for _ in group)
+                term_rows.extend(conn.execute(
+                    f"SELECT term_id, term, idf FROM vocab_idf WHERE term IN ({placeholders})",
+                    group,
+                ))
             sq_sum = 0.0
             for tr in term_rows:
                 w = (1.0 + math.log(q_tf[tr[1]])) * float(tr[2])
