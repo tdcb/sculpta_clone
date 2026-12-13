@@ -314,3 +314,11 @@ Contributions are welcome! Start here:
 ## License
 
 GNU General Public License v3.0 or later (`GPL-3.0-or-later`) — see [`LICENSE`](LICENSE).
+
+### Interactive GLB preview
+
+Serve the repository with `python3 -m http.server 8000 --bind 127.0.0.1` and open
+`http://127.0.0.1:8000/docs/viewer.html`. Choose a GLB exported from Forma.
+Use **WASD** to move horizontally relative to the camera, drag to orbit, and scroll
+to zoom. The viewer fetches Model Viewer from a CDN and reads the selected GLB
+directly in the browser.
