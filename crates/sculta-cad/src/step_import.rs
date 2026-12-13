@@ -972,8 +972,8 @@ impl ParsedStep {
             }
             ctrl_pts.push(pts);
         }
-        let mults_u = parse_usize_list(parts[8]);
-        let mults_v = parse_usize_list(parts[9]);
+        let mults_u = parse_usize_list(parts[8])?;
+        let mults_v = parse_usize_list(parts[9])?;
         let knots_u = parse_f64_list(parts[10]);
         let knots_v = parse_f64_list(parts[11]);
         NurbsSurface::from_step_knots(
@@ -1911,7 +1911,7 @@ fn parse_f64_list(s: &str) -> Vec<f64> {
         .collect()
 }
 
-fn parse_usize_list(s: &str) -> Vec<usize> {
+fn parse_usize_list(s: &str) -> Option<Vec<usize>> {
     let inner = s
         .trim()
         .strip_prefix('(')
@@ -1919,7 +1919,7 @@ fn parse_usize_list(s: &str) -> Vec<usize> {
         .unwrap_or(s);
     inner
         .split(',')
-        .filter_map(|x| x.trim().parse::<usize>().ok())
+        .map(|x| x.trim().parse::<usize>().ok())
         .collect()
 }
 

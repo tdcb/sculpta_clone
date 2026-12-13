@@ -571,3 +571,129 @@ fn curved_step_roundtrips_preserve_topology_and_volume() {
         assert!(drift < 0.02, "{shape}: volume drift {drift}");
     }
 }
+
+fn bspline_step_doc(mults_u: &str, mults_v: &str) -> String {
+    format!(
+        "ISO-10303-21;\n\
+         HEADER;\n\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n\
+         ENDSEC;\n\
+         DATA;\n\
+         #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #11=CARTESIAN_POINT('',(0.,10.,0.));\n\
+         #12=CARTESIAN_POINT('',(10.,0.,0.));\n\
+         #13=CARTESIAN_POINT('',(10.,10.,0.));\n\
+         #20=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#10,#11),(#12,#13)),.UNSPECIFIED.,.F.,.F.,.F.,({mults_u}),({mults_v}),(0.0,1.0),(0.0,1.0),.UNSPECIFIED.);\n\
+         ENDSEC;\n\
+         END-ISO-10303-21;\n"
+    )
+}
+
+#[test]
+fn step_import_rejects_unbounded_bspline_knot_multiplicity() {
+    // Valid 2x2 degree-(1,1) B-spline patch imports cleanly.
+    let valid = bspline_step_doc("2,2", "2,2");
+    let ok = import_step_bytes(valid.as_bytes()).expect("valid B-spline surface should import");
+    assert_eq!(ok.scene.part_names(), ["nurbs_20"]);
+
+    // Huge multiplicity (10^18) and overflowing sum (usize::MAX + 2) must be rejected without
+    // panicking or attempting a huge allocation; 10^9 must likewise be rejected once bounded.
+    for (label, mults_u, mults_v) in [
+        ("huge_1e18_u", "1000000000000000000,2", "2,2"),
+        ("overflow_usize_max_u", "18446744073709551615,2", "2,2"),
+        ("huge_1e9_u", "1000000000,2", "2,2"),
+        ("huge_1e9_v", "2,2", "2,1000000000"),
+        ("unparseable_mult_u", "99999999999999999999999,2,2", "2,2"),
+        ("negative_mult_u", "-1,2,2", "2,2"),
+    ] {
+        let step = bspline_step_doc(mults_u, mults_v);
+        let err = import_step_bytes(step.as_bytes())
+            .expect_err(&format!("{label}: crafted multiplicity must be rejected"));
+        assert!(
+            err.to_string().contains("no importable solids or surfaces"),
+            "{label}: unexpected error: {err}"
+        );
+    }
+
+    // Inside a MANIFOLD_SOLID_BREP with no other valid faces, it fails cleanly without OOM/panic.
+    let single_face_solid = "\
+        ISO-10303-21;\n\
+        HEADER;\n\
+        FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\n\
+        ENDSEC;\n\
+        DATA;\n\
+        #10=CARTESIAN_POINT('',(0.,0.,0.));\n\
+        #11=CARTESIAN_POINT('',(0.,10.,0.));\n\
+        #12=CARTESIAN_POINT('',(10.,0.,0.));\n\
+        #13=CARTESIAN_POINT('',(10.,10.,0.));\n\
+        #20=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#10,#11),(#12,#13)),.UNSPECIFIED.,.F.,.F.,.F.,(1000000000,2),(2,2),(0.0,1.0),(0.0,1.0),.UNSPECIFIED.);\n\
+        #30=ADVANCED_FACE('',(),#20,.T.);\n\
+        #40=CLOSED_SHELL('',(#30));\n\
+        #50=MANIFOLD_SOLID_BREP('bad_nurbs',#40);\n\
+        ENDSEC;\n\
+        END-ISO-10303-21;\n";
+    let err = import_step_bytes(single_face_solid.as_bytes())
+        .expect_err("solid with only a malformed B-spline face must reject cleanly");
+    assert!(err.to_string().contains("no importable solids or surfaces"));
+
+    // Inside a multi-face MANIFOLD_SOLID_BREP, the malformed B-spline face is skipped cleanly.
+    let mut box_scene = Scene::new();
+    eval_script(
+        &mut box_scene,
+        Dialect::Pipe,
+        "units(\"mm\")\nb = box(10, 10, 10)",
+    )
+    .unwrap();
+    let box_step =
+        String::from_utf8(box_scene.export_scene_bytes("step").unwrap()).expect("utf8 step");
+    let at = box_step.find("=PLANE(").expect("PLANE entity");
+    let end = at + box_step[at..].find(';').expect("statement end");
+    let swapped = format!(
+        "{}=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#990001,#990002),(#990003,#990004)),.UNSPECIFIED.,.F.,.F.,.F.,(1000000000,2),(2,2),(0.0,1.0),(0.0,1.0),.UNSPECIFIED.){}",
+        &box_step[..at],
+        &box_step[end..]
+    )
+    .replace(
+        "ENDSEC;\nEND-ISO-10303-21;",
+        "#990001=CARTESIAN_POINT('',(0.,0.,0.));\n\
+         #990002=CARTESIAN_POINT('',(0.,10.,0.));\n\
+         #990003=CARTESIAN_POINT('',(10.,0.,0.));\n\
+         #990004=CARTESIAN_POINT('',(10.,10.,0.));\n\
+         ENDSEC;\nEND-ISO-10303-21;",
+    );
+    let imported = import_step_bytes(swapped.as_bytes())
+        .expect("solid with one malformed B-spline face should skip only that face");
+    assert!(!imported.is_watertight());
+    assert_eq!(
+        imported.skipped_faces,
+        BTreeMap::from([("BSplineSurface".to_string(), 1)])
+    );
+
+    // Direct NurbsSurface::from_step_knots API must also reject huge/overflowing multiplicities.
+    let ctrl = vec![
+        vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        vec![Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0)],
+    ];
+    assert!(NurbsSurface::from_step_knots(
+        1,
+        1,
+        &[1_000_000_000, 2],
+        &[0.0, 1.0],
+        &[2, 2],
+        &[0.0, 1.0],
+        ctrl.clone(),
+        None,
+    )
+    .is_err());
+    assert!(NurbsSurface::from_step_knots(
+        1,
+        1,
+        &[usize::MAX, 2],
+        &[0.0, 1.0],
+        &[2, 2],
+        &[0.0, 1.0],
+        ctrl,
+        None,
+    )
+    .is_err());
+}

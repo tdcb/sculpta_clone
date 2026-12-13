@@ -51,23 +51,7 @@ impl NurbsSurface {
         ctrl_pts: Vec<Vec<Vec3>>,
         weights: Option<Vec<Vec<f64>>>,
     ) -> Result<Self> {
-        let nu = ctrl_pts.len();
-        if nu < 2 {
-            return Err(CadError::Nurbs(
-                "NURBS surface requires at least 2 control rows in U".into(),
-            ));
-        }
-        let nv = ctrl_pts[0].len();
-        if nv < 2 || ctrl_pts.iter().any(|row| row.len() != nv) {
-            return Err(CadError::Nurbs(
-                "NURBS control net must be rectangular with at least 2 columns in V".into(),
-            ));
-        }
-        if degree_u == 0 || degree_u >= nu || degree_v == 0 || degree_v >= nv {
-            return Err(CadError::Nurbs(format!(
-                "invalid NURBS degrees ({degree_u}, {degree_v}) for control net {nu}×{nv}"
-            )));
-        }
+        let (nu, nv) = validate_ctrl_net_and_degrees(degree_u, degree_v, &ctrl_pts)?;
         if knots_u.len() != nu + degree_u + 1 {
             return Err(CadError::Nurbs(format!(
                 "knots_u length {} != nu ({nu}) + degree_u ({degree_u}) + 1",
@@ -132,8 +116,18 @@ impl NurbsSurface {
         ctrl_pts: Vec<Vec<Vec3>>,
         weights: Option<Vec<Vec<f64>>>,
     ) -> Result<Self> {
-        let knots_u = expand_step_knots(mults_u, unique_knots_u)?;
-        let knots_v = expand_step_knots(mults_v, unique_knots_v)?;
+        // Bound expanded knot vectors against the control net before allocating.
+        let (nu, nv) = validate_ctrl_net_and_degrees(degree_u, degree_v, &ctrl_pts)?;
+        let expected_u = nu
+            .checked_add(degree_u)
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| CadError::Nurbs("NURBS U knot vector length overflows usize".into()))?;
+        let expected_v = nv
+            .checked_add(degree_v)
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| CadError::Nurbs("NURBS V knot vector length overflows usize".into()))?;
+        let knots_u = expand_step_knots(mults_u, unique_knots_u, expected_u)?;
+        let knots_v = expand_step_knots(mults_v, unique_knots_v, expected_v)?;
         Self::new(degree_u, degree_v, knots_u, knots_v, ctrl_pts, weights)
     }
 
@@ -310,13 +304,53 @@ impl NurbsSurface {
     }
 }
 
-fn expand_step_knots(mults: &[usize], unique: &[f64]) -> Result<Vec<f64>> {
+fn validate_ctrl_net_and_degrees(
+    degree_u: usize,
+    degree_v: usize,
+    ctrl_pts: &[Vec<Vec3>],
+) -> Result<(usize, usize)> {
+    let nu = ctrl_pts.len();
+    if nu < 2 {
+        return Err(CadError::Nurbs(
+            "NURBS surface requires at least 2 control rows in U".into(),
+        ));
+    }
+    let nv = ctrl_pts[0].len();
+    if nv < 2 || ctrl_pts.iter().any(|row| row.len() != nv) {
+        return Err(CadError::Nurbs(
+            "NURBS control net must be rectangular with at least 2 columns in V".into(),
+        ));
+    }
+    if degree_u == 0 || degree_u >= nu || degree_v == 0 || degree_v >= nv {
+        return Err(CadError::Nurbs(format!(
+            "invalid NURBS degrees ({degree_u}, {degree_v}) for control net {nu}×{nv}"
+        )));
+    }
+    Ok((nu, nv))
+}
+
+fn expand_step_knots(mults: &[usize], unique: &[f64], expected_len: usize) -> Result<Vec<f64>> {
     if mults.len() != unique.len() || mults.is_empty() {
         return Err(CadError::Nurbs(
             "STEP knot multiplicities and knot values must be non-empty with equal length".into(),
         ));
     }
-    let total: usize = mults.iter().sum();
+    let mut total = 0usize;
+    for &m in mults {
+        total = total
+            .checked_add(m)
+            .ok_or_else(|| CadError::Nurbs("STEP knot multiplicity sum overflows usize".into()))?;
+        if total > expected_len {
+            return Err(CadError::Nurbs(format!(
+                "STEP expanded knot count exceeds expected length {expected_len}"
+            )));
+        }
+    }
+    if total != expected_len {
+        return Err(CadError::Nurbs(format!(
+            "STEP expanded knot count {total} != expected length {expected_len}"
+        )));
+    }
     let mut out = Vec::with_capacity(total);
     for (&m, &k) in mults.iter().zip(unique.iter()) {
         for _ in 0..m {
