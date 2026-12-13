@@ -274,7 +274,7 @@ def query_kb(
 
     owns_conn = conn is None
     if owns_conn:
-        conn = sqlite3.connect(f"file:{resolved_db}?mode=ro", uri=True)
+        conn = sqlite3.connect(resolved_db.absolute().as_uri() + "?mode=ro", uri=True)
     try:
         sql_clauses: list[str] = []
         sql_params: list[Any] = []

@@ -423,7 +423,7 @@ def run_validation(
             if sidecar.exists():
                 stage4_errs.append(f"Unexpected SQLite sidecar present: {sidecar.name}")
 
-        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        conn = sqlite3.connect(DB_PATH.absolute().as_uri() + "?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         try:
             integ = conn.execute("PRAGMA integrity_check;").fetchone()
@@ -681,7 +681,7 @@ def run_validation(
             },
         ]
 
-        rag_conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        rag_conn = sqlite3.connect(DB_PATH.absolute().as_uri() + "?mode=ro", uri=True)
         try:
             for tc in test_cases:
                 res = query_rag.query_kb(db_path=DB_PATH, conn=rag_conn, **tc["kwargs"])

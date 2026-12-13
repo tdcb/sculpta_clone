@@ -1159,7 +1159,7 @@ def benchmark_rag(enc: tiktoken.Encoding, rag_runs: int) -> dict[str, Any]:
 
     citations = extract_corpus_primary_urls()
 
-    conn = sqlite3.connect(f"file:{RAG_DB_PATH}?mode=ro", uri=True)
+    conn = sqlite3.connect(RAG_DB_PATH.absolute().as_uri() + "?mode=ro", uri=True)
     try:
         rows = conn.execute(
             "SELECT chunk_id, domain, entity_id, title, section, text, token_count, source_url "
