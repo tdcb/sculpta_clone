@@ -878,9 +878,104 @@ impl PolyMesh {
 
         // Group edge-connected coplanar faces (`dihedral < ~0.08°`) with matching bevel-ness so
         // boolean triangulation into uneven sliver triangles never skews planar CAD shading normals.
+        // Uses a zero-HashMap counting-sort CSR half-edge twin table rather than `build_adjacency()`.
         let (face_eff_n, face_eff_area): (Vec<Vec3>, Vec<f64>) =
             if self.weighted_normals && cos_thresh.is_some() && nf > 0 {
-                let adj = self.build_adjacency();
+                const NO_TWIN: u32 = u32::MAX;
+                const NM_FLAG: u32 = 1u32 << 31;
+                let nv = self.verts.len();
+
+                let mut e_start = vec![0u32; nv + 1];
+                for f in &self.faces {
+                    let m = f.verts.len();
+                    for i in 0..m {
+                        let a = f.verts[i];
+                        let b = f.verts[(i + 1) % m];
+                        if a != b {
+                            let lo = a.min(b);
+                            if lo < nv {
+                                e_start[lo + 1] += 1;
+                            }
+                        }
+                    }
+                }
+                for u in 0..nv {
+                    e_start[u + 1] += e_start[u];
+                }
+                let mut e_fill = e_start.clone();
+                let mut grouped: Vec<(u32, u32, u32)> = vec![(0, 0, 0); e_start[nv] as usize];
+                for (fi, f) in self.faces.iter().enumerate() {
+                    let base = face_offsets[fi];
+                    let m = f.verts.len();
+                    for i in 0..m {
+                        let a = f.verts[i];
+                        let b = f.verts[(i + 1) % m];
+                        if a != b {
+                            let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                            if lo < nv {
+                                let dst = e_fill[lo] as usize;
+                                grouped[dst] = (hi as u32, fi as u32, (base + i) as u32);
+                                e_fill[lo] += 1;
+                            }
+                        }
+                    }
+                }
+                drop(e_fill);
+
+                let mut twin_face = vec![NO_TWIN; total_corners];
+                let mut nm_runs: Vec<(u32, u32)> = Vec::new();
+                let mut nm_faces: Vec<u32> = Vec::new();
+                for u in 0..nv {
+                    let lo = e_start[u] as usize;
+                    let hi = e_start[u + 1] as usize;
+                    if hi <= lo + 1 {
+                        continue;
+                    }
+                    let bucket = &mut grouped[lo..hi];
+                    if bucket.len() <= 16 {
+                        for k in 1..bucket.len() {
+                            let item = bucket[k];
+                            let mut j = k;
+                            while j > 0
+                                && (bucket[j - 1].0 > item.0
+                                    || (bucket[j - 1].0 == item.0 && bucket[j - 1].1 > item.1))
+                            {
+                                bucket[j] = bucket[j - 1];
+                                j -= 1;
+                            }
+                            bucket[j] = item;
+                        }
+                    } else {
+                        bucket.sort_unstable_by_key(|&(v, fi, _)| (v, fi));
+                    }
+                    let mut k = 0;
+                    while k < bucket.len() {
+                        let v_key = bucket[k].0;
+                        let mut end = k + 1;
+                        while end < bucket.len() && bucket[end].0 == v_key {
+                            end += 1;
+                        }
+                        let run_len = end - k;
+                        if run_len == 2 {
+                            let (_, f0, s0) = bucket[k];
+                            let (_, f1, s1) = bucket[k + 1];
+                            twin_face[s0 as usize] = f1;
+                            twin_face[s1 as usize] = f0;
+                        } else if run_len > 2 {
+                            let run_idx = nm_runs.len() as u32;
+                            let off = nm_faces.len() as u32;
+                            for &(_, fi, slot) in &bucket[k..end] {
+                                nm_faces.push(fi);
+                                twin_face[slot as usize] = NM_FLAG | run_idx;
+                            }
+                            nm_runs.push((off, run_len as u32));
+                        }
+                        k = end;
+                    }
+                }
+                drop(grouped);
+                drop(e_start);
+
                 let mut cid = vec![usize::MAX; nf];
                 let mut c_area: Vec<f64> = Vec::new();
                 let mut c_nrm: Vec<Vec3> = Vec::new();
@@ -906,12 +1001,26 @@ impl PolyMesh {
                         let a = raw_area[cur];
                         sum_a += a;
                         sum_n += face_n[cur] * a;
-                        let verts = &self.faces[cur].verts;
-                        let m = verts.len();
-                        for i in 0..m {
-                            let ek = edge_key(verts[i], verts[(i + 1) % m]);
-                            if let Some(inc) = adj.edge_faces.get(&ek) {
-                                for &nb in inc {
+                        let base = face_offsets[cur];
+                        let end = face_offsets[cur + 1];
+                        for &enc in &twin_face[base..end] {
+                            if enc == NO_TWIN {
+                                continue;
+                            }
+                            if (enc & NM_FLAG) == 0 {
+                                let nb = enc as usize;
+                                if cid[nb] == usize::MAX
+                                    && is_bevel_face[nb] == bev_seed
+                                    && face_n[nb].len_sq() > 1e-18
+                                    && n_seed.dot(face_n[nb]) >= 1.0 - 1e-6
+                                {
+                                    cid[nb] = id;
+                                    queue.push(nb);
+                                }
+                            } else {
+                                let (off, len) = nm_runs[(enc & !NM_FLAG) as usize];
+                                for &nb_u32 in &nm_faces[off as usize..(off + len) as usize] {
+                                    let nb = nb_u32 as usize;
                                     if cid[nb] == usize::MAX
                                         && is_bevel_face[nb] == bev_seed
                                         && face_n[nb].len_sq() > 1e-18
@@ -2036,3 +2145,56 @@ fn point_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -
 
 #[cfg(test)]
 mod weld_tests;
+
+#[cfg(test)]
+mod corner_normal_tests {
+    use super::*;
+
+    #[test]
+    fn csr_weighted_normals_handle_coplanar_boundary_and_non_manifold_edges() {
+        // 1. Open quad grid with a coplanar split and a boundary edge (exercises NO_TWIN and coplanar BFS).
+        let mut open = PolyMesh::new();
+        open.verts = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+        ];
+        open.faces.push(Face::new(vec![0, 1, 2, 3], 1, 1));
+        open.faces.push(Face::new(vec![1, 4, 5, 2], 2, 1));
+        let (cn, offs) = open.compute_corner_normals_flat();
+        assert_eq!(offs, vec![0, 4, 8]);
+        for n in &cn {
+            assert!((n.z - 1.0).abs() < 1e-12 && n.x.abs() < 1e-12 && n.y.abs() < 1e-12, "{n:?}");
+        }
+
+        // 2. Non-manifold 3-face edge (exercises NM_FLAG overflow path): two coplanar faces plus
+        // one perpendicular fin sharing edge (0, 1).
+        let mut nm = PolyMesh::new();
+        nm.verts = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+        nm.faces.push(Face::new(vec![0, 1, 2, 3], 1, 1));
+        nm.faces.push(Face::new(vec![5, 4, 1, 0], 2, 1));
+        nm.faces.push(Face::new(vec![0, 1, 6, 7], 3, 1));
+        let (cn_nm, offs_nm) = nm.compute_corner_normals_flat();
+        assert_eq!(offs_nm, vec![0, 4, 8, 12]);
+        for n in &cn_nm[0..8] {
+            assert!(n.is_finite() && (n.len() - 1.0).abs() < 1e-9, "{n:?}");
+            assert!((n.z - 1.0).abs() < 1e-9, "coplanar pair should stay +Z: {n:?}");
+        }
+        for n in &cn_nm[8..12] {
+            assert!(n.is_finite() && (n.len() - 1.0).abs() < 1e-9, "{n:?}");
+            assert!((n.y + 1.0).abs() < 1e-9, "90-deg fin should stay -Y under 35-deg smooth: {n:?}");
+        }
+    }
+}

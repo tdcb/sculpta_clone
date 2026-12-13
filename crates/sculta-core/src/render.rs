@@ -1152,24 +1152,25 @@ fn render_framebuffer(
         return Err("cannot render empty mesh".into());
     }
 
-    // Pre-extract indexed triangles with face + corner normals & base colors (avoids re-projecting shared verts per face)
+    // Triangles share the original full-precision normals across all views.
+    const TRI_SMOOTH: u8 = 1;
+    const TRI_DOUBLE_SIDED: u8 = 2;
     struct RenderTri {
-        verts: [usize; 3],
+        verts: [u32; 3],
         blend_slot: usize,
-        face_n: Vec3,
-        corner_n: [Vec3; 3],
-        is_smooth: bool,
+        face: u32,
+        corners: [u32; 3],
         /// Base colour at each corner, so vertex colours blend across the triangle.
         base: [[f32; 3]; 3],
         emissive: [f32; 3],
         alpha: f32,
-        double_sided: bool,
+        flags: u8,
     }
 
-    let corner_normals = if mesh.smooth_angle_deg.is_some() {
-        Some(mesh.compute_corner_normals_flat())
+    let (corner_normals, corner_offsets) = if mesh.smooth_angle_deg.is_some() {
+        mesh.compute_corner_normals_flat()
     } else {
-        None
+        (Vec::new(), Vec::new())
     };
 
     let mut tris: Vec<RenderTri> = Vec::with_capacity(mesh.faces.len() * 2);
@@ -1234,44 +1235,41 @@ fn render_framebuffer(
         if n.len_sq() <= 1e-18 {
             continue;
         }
+        let flags = if double_sided { TRI_DOUBLE_SIDED } else { 0 };
         let blend_slot = translucent_faces.len();
         if is_trans {
             translucent_faces.push(fi);
         }
         // Keep the original corner index for each attribute, even when a vertex is reused.
-        if has_colors || corner_normals.is_some() {
-            let normals = corner_normals.as_ref().map(|(all, offsets)| {
-                &all[offsets[fi]..offsets[fi + 1]]
-            });
+        if has_colors || !corner_offsets.is_empty() {
+            let offset = corner_offsets.get(fi).copied();
             for corners in mesh.triangulate_face_corners(fi) {
-                let [n0, n1, n2] = normals.map_or([n; 3], |cn| corners.map(|i| cn[i]));
+                let [n0, n1, n2] = offset.map_or([n; 3], |start| corners.map(|i| corner_normals[start + i]));
                 let is_smooth = (n0 - n1).len_sq() > 1e-6
                     || (n0 - n2).len_sq() > 1e-6
                     || (n0 - n).len_sq() > 1e-6;
                 tris.push(RenderTri {
-                    verts: corners.map(|i| f.verts[i]),
+                    verts: corners.map(|i| f.verts[i] as u32),
                     blend_slot,
-                    face_n: n,
-                    corner_n: [n0, n1, n2],
-                    is_smooth,
+                    face: fi as u32,
+                    corners: corners.map(|i| i as u32),
                     base: corners.map(corner_rgb),
                     emissive: emissive_rgb,
                     alpha,
-                    double_sided,
+                    flags: flags | if is_smooth { TRI_SMOOTH } else { 0 },
                 });
             }
         } else {
             for tri in mesh.triangulate_face(fi) {
                 tris.push(RenderTri {
-                    verts: tri,
+                    verts: tri.map(|i| i as u32),
                     blend_slot,
-                    face_n: n,
-                    corner_n: [n, n, n],
-                    is_smooth: false,
+                    face: fi as u32,
+                    corners: [0; 3],
                     base: [base_rgb; 3],
                     emissive: emissive_rgb,
                     alpha,
-                    double_sided,
+                    flags,
                 });
             }
         }
@@ -1283,7 +1281,7 @@ fn render_framebuffer(
     edge_runs.sort_unstable_by_key(|&(k, _)| k);
     let edge_angle_deg = mesh.smooth_angle_deg.map(|a| a.clamp(22.0, 89.0)).unwrap_or(22.0);
     let cos_thresh = edge_angle_deg.to_radians().cos();
-    let mut feature_edges: Vec<(usize, usize)> = Vec::new();
+    let mut feature_edges: Vec<(u32, u32)> = Vec::new();
     let mut ei = 0usize;
     while ei < edge_runs.len() {
         let key = edge_runs[ei].0;
@@ -1299,12 +1297,17 @@ fn render_framebuffer(
             n0.len_sq() > 1e-18 && n1.len_sq() > 1e-18 && n0.dot(n1) < cos_thresh
         };
         if is_sharp {
-            feature_edges.push(((key >> 32) as usize, (key & 0xFFFF_FFFF) as usize));
+            feature_edges.push(((key >> 32) as u32, (key & 0xFFFF_FFFF) as u32));
         }
         ei = ej;
     }
 
     // Reusable per-view projected vertex buffer (each vertex projected ONCE per view)
+    drop(edge_runs);
+    let smooth_normals = |t: &RenderTri| {
+        let start = corner_offsets[t.face as usize];
+        t.corners.map(|i| corner_normals[start + i as usize])
+    };
     let mut proj_verts: Vec<[f32; 3]> = vec![[0.0; 3]; mesh.verts.len()];
 
     RENDER_POOL.with(|pool| {
@@ -1365,11 +1368,11 @@ fn render_framebuffer(
             for (ti, t) in tris.iter().enumerate() {
                 // Backface cull on outward-wound solids unless double_sided (cam.fwd points into scene)
                 let view_dir = match frame {
-                    Some(f) if f.perspective => (mesh.verts[t.verts[0]] - f.eye).normalized(),
+                    Some(f) if f.perspective => (mesh.verts[t.verts[0] as usize] - f.eye).normalized(),
                     _ => cam.fwd,
                 };
-                let back_facing = t.face_n.dot(view_dir) > 0.05;
-                if back_facing && !t.double_sided {
+                let back_facing = face_normals[t.face as usize].dot(view_dir) > 0.05;
+                if back_facing && t.flags & TRI_DOUBLE_SIDED == 0 {
                     continue;
                 }
                 if t.alpha < 0.995 {
@@ -1377,11 +1380,11 @@ fn render_framebuffer(
                     translucent_indices.push((depths[group] as f32, group, ti, back_facing));
                     continue;
                 }
-                let p0 = proj_verts[t.verts[0]];
-                let p1 = proj_verts[t.verts[1]];
-                let p2 = proj_verts[t.verts[2]];
+                let p0 = proj_verts[t.verts[0] as usize];
+                let p1 = proj_verts[t.verts[1] as usize];
+                let p2 = proj_verts[t.verts[2] as usize];
                 let flip = if back_facing { -1.0 } else { 1.0 };
-                if t.is_smooth {
+                if t.flags & TRI_SMOOTH != 0 {
                     let shade = |nv: Vec3, base: [f32; 3]| -> [f32; 3] {
                         let nv = nv * flip;
                         let ndotk = nv.dot(key_dir).max(0.0);
@@ -1394,18 +1397,19 @@ fn render_framebuffer(
                             ((base[2] * lum + t.emissive[2]) * 255.0).clamp(0.0, 255.0),
                         ]
                     };
+                    let cn = smooth_normals(t);
                     fb.raster_tri_gouraud(
                         paint_frame(t),
                         p0,
                         p1,
                         p2,
-                        shade(t.corner_n[0], t.base[0]),
-                        shade(t.corner_n[1], t.base[1]),
-                        shade(t.corner_n[2], t.base[2]),
+                        shade(cn[0], t.base[0]),
+                        shade(cn[1], t.base[1]),
+                        shade(cn[2], t.base[2]),
                         *vp,
                     );
                 } else {
-                    let n = t.face_n * flip;
+                    let n = face_normals[t.face as usize] * flip;
                     let ndotk = n.dot(key_dir).abs();
                     let ndotf = n.dot(fill_dir).max(0.0);
                     let hemi = 0.5 + 0.5 * n.z;
@@ -1441,7 +1445,7 @@ fn render_framebuffer(
                 .filter(|f| f.perspective)
                 .map(|f| f.buffer_depth(f64::INFINITY) as f32);
             for &(a, b) in &feature_edges {
-                fb.draw_line_z(proj_verts[a], proj_verts[b], [32, 42, 58], infinity_depth, *vp);
+                fb.draw_line_z(proj_verts[a as usize], proj_verts[b as usize], [32, 42, 58], infinity_depth, *vp);
             }
 
             // Fast branchless 3x3 depth-discontinuity silhouette & screen-space cavity AO pass
@@ -1456,9 +1460,9 @@ fn render_framebuffer(
                 for &(_, _, ti, back_facing) in &translucent_indices {
                     let t = &tris[ti];
                     let flip = if back_facing { -1.0 } else { 1.0 };
-                    let p0 = proj_verts[t.verts[0]];
-                    let p1 = proj_verts[t.verts[1]];
-                    let p2 = proj_verts[t.verts[2]];
+                    let p0 = proj_verts[t.verts[0] as usize];
+                    let p1 = proj_verts[t.verts[1] as usize];
+                    let p2 = proj_verts[t.verts[2] as usize];
                     let shade = |nv: Vec3, base: [f32; 3]| -> [f32; 3] {
                         let nv = nv * flip;
                         let ndotk = nv.dot(key_dir).max(0.0);
@@ -1471,7 +1475,7 @@ fn render_framebuffer(
                             ((base[2] * lum + t.emissive[2]) * 255.0).clamp(0.0, 255.0),
                         ]
                     };
-                    let n = if t.is_smooth { t.corner_n } else { [t.face_n; 3] };
+                    let n = if t.flags & TRI_SMOOTH != 0 { smooth_normals(t) } else { [face_normals[t.face as usize]; 3] };
                     let (c0, c1, c2) = (shade(n[0], t.base[0]), shade(n[1], t.base[1]), shade(n[2], t.base[2]));
                     fb.raster_tri_blend(paint_frame(t), p0, p1, p2, c0, c1, c2, t.alpha, *vp);
                 }
