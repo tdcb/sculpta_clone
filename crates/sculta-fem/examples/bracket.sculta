@@ -1,0 +1,6 @@
+# Wall-mounted shelf bracket: back plate bolted to a wall, arm carrying a load at its tip.
+units("mm")
+_plate = box(10, 60, 80, at=(0, 0, 0))
+_arm = box(100, 20, 12, at=(55, 0, 30))
+  | cut(cyl(4, 30), at=[(70, 0, 30)])
+bracket = _plate | add(_arm) | cut(cyl(3.5, 30, axis="x"), at=[(0, -18, -25), (0, 18, -25)])

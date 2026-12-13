@@ -1,0 +1,21 @@
+[package]
+name = "sculta-fem"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "GPL-3.0-or-later"
+description = "Opt-in basic linear-static FEM workbench (voxel hex8, matrix-free PCG, von Mises / displacement / FOS plots, VTK export) for Sculta"
+
+[[bin]]
+name = "sculta-fem"
+path = "src/main.rs"
+
+[dependencies]
+sculta-core = { path = "../sculta-core" }
+sculta-lang = { path = "../sculta-lang" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+[lints]
+workspace = true

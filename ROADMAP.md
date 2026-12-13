@@ -16,6 +16,7 @@ A quick look at what works today, what's up next, and where to jump in. See [`CO
 |---|---|---|---|
 | **Core & Craftsmanship** | Curved-tool fuzzing, bevel clamping, `--critique` lint, `assert` spatial contracts, `def` macros, cutaway/wire previews | [`contribute/craftsmanship.md`](contribute/craftsmanship.md) | [Milestone #1](https://github.com/wrong-nebula/sculta/milestone/1) |
 | **3D Printing (`sculta-print` Tier 2/3)** | Tier 1 shipped (`crates/sculta-print`); next: SLA suction-cup/hollowing, 2D plate nesting, auto-split dovetails, PIP hinges/joints, `@sculta/print` WASM, optional slicer CLI & LAN dispatch | [`contribute/sculta-print.md`](contribute/sculta-print.md) | [Milestone #2](https://github.com/wrong-nebula/sculta/milestone/2) |
+| **FEM Workbench (`sculta-fem`)** | Opt-in crate (v0.1 shipped): linear static study — material library, fixed/roller fixtures, force/pressure/gravity on selectors, voxel C3D8I-style hexes, PCG solver, von Mises/displacement/FOS plots, VTK. Next: conforming boundary, modal & thermal studies, MCP | [`contribute/sculta-fem.md`](contribute/sculta-fem.md) | — |
 | **Unreal Engine (`sculta-ue`)** | Opt-in crate: `UCX_`/`UBX_` collision hulls, lightmap UV2, auto-LODs, pure-Rust `.usda` (OpenUSD) | [`contribute/sculta-ue.md`](contribute/sculta-ue.md) | [Milestone #3](https://github.com/wrong-nebula/sculta/milestone/3) |
 
 *Later / Deferred:* Curvature-aligned quad retopology (`sculta-retopo`) — feasibility note in [`contribute/retopo.md`](contribute/retopo.md).
