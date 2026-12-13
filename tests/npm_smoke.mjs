@@ -290,6 +290,7 @@ section(flange, 0.0)
   // Trap recovery: WebAssembly.RuntimeError evicts cached engine cleanly
   const trapMod = new WebAssembly.Module(wasmBytes);
   const cachedBeforeTrap = await loadEdgeSculta(trapMod);
+  const staleSession = cachedBeforeTrap.createSession();
   cachedBeforeTrap.exports = {
     ...cachedBeforeTrap.exports,
     sculta_spec() {
@@ -297,6 +298,10 @@ section(flange, 0.0)
     },
   };
   assert.throws(() => cachedBeforeTrap.spec(), WebAssembly.RuntimeError);
+  assert.throws(() => cachedBeforeTrap.createSession(), /engine trapped/);
+  assert.throws(() => staleSession.inspect(), /engine trapped/);
+  assert.throws(() => staleSession.eval("a = box(1,1,1)"), /engine trapped/);
+  assert.doesNotThrow(() => staleSession.free());
   const recoveredEngine = await loadEdgeSculta(trapMod);
   assert.notEqual(recoveredEngine, cachedBeforeTrap, "trapped WASM engine is evicted from cache");
   assert.ok(recoveredEngine.spec().includes("Sculta-Pipe"));
