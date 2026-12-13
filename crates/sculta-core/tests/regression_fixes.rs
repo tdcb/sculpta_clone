@@ -638,6 +638,49 @@ fn test_glb_images_only_written_where_they_can_be_sampled() {
 }
 
 #[test]
+fn glb_round_trip_keeps_quantized_uvs_and_their_images() {
+    let glb = write_glb_bytes(&textured_box(), true).expect("export");
+    let (mut doc, bin) = parse_glb(&glb);
+    doc["extensionsUsed"] = serde_json::json!(["KHR_mesh_quantization", "KHR_texture_transform"]);
+    doc["extensionsRequired"] = doc["extensionsUsed"].clone();
+    let xf = serde_json::json!({"scale": [0.5, 0.25], "offset": [0.25, 0.5]});
+    doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["extensions"]["KHR_texture_transform"] = xf.clone();
+    doc["materials"][0]["emissiveTexture"]["extensions"]["KHR_texture_transform"] = xf;
+    let uv = doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"].as_u64().expect("uv") as usize;
+    let view = doc["accessors"][uv]["bufferView"].as_u64().expect("view") as usize;
+    let start = doc["bufferViews"][view]["byteOffset"].as_u64().expect("offset") as usize;
+    let count = doc["accessors"][uv]["count"].as_u64().expect("count") as usize;
+    // Reuse the float UV slots. Keep the 8-byte stride to exercise padded integer pairs.
+    doc["bufferViews"][view]["byteStride"] = 8.into();
+    for (kind, normalized, raw, [u, v]) in [
+        (5120, true, [i8::MIN as i32, 63], [-1.0, 63.0 / 127.0]),
+        (5122, true, [i16::MIN as i32, 1024], [-1.0, 1024.0 / 32767.0]),
+        (5120, false, [-3, 5], [-3.0, 5.0]),
+        (5121, false, [200, 5], [200.0, 5.0]),
+        (5122, false, [-500, 900], [-500.0, 900.0]),
+        (5123, false, [40000, 900], [40000.0, 900.0]),
+    ] {
+        let mut data = bin.to_vec();
+        for slot in data[start..start + 8 * count].chunks_exact_mut(8) {
+            if kind < 5122 {
+                slot[..2].copy_from_slice(&raw.map(|n| n as u8));
+            } else {
+                slot[..4].copy_from_slice(&raw.map(|n| (n as u16).to_le_bytes()).concat());
+            }
+        }
+        doc["accessors"][uv]["componentType"] = kind.into();
+        doc["accessors"][uv]["normalized"] = normalized.into();
+        let mesh = read_glb_bytes(&assemble_glb(&doc, &data)).expect("import");
+        let out = write_glb_bytes(&mesh, true).expect("re-export");
+        assert_eq!(glb_image_bytes(&out), glb_image_bytes(&glb), "lost images for {kind}");
+        for [_, _, _, got_u, got_v] in position_uv_pairs(&out) {
+            assert_eq!(got_u, ((0.5 * u + 0.25) * 1e4_f64).round() as i64);
+            assert_eq!(got_v, ((0.25 * v + 0.5) * 1e4_f64).round() as i64);
+        }
+    }
+}
+
+#[test]
 fn test_glb_import_applies_khr_texture_transform_to_texcoord0() {
     // gltfpack writes TEXCOORD_0 as unorm16 and scales it back with KHR_texture_transform on each
     // textureInfo. Faces hold plain UVs, so the import applies offset * rotation * scale to them.

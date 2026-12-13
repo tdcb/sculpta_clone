@@ -497,7 +497,28 @@ fn texture_transform(info: Option<&Value>) -> UvTransform {
     ]
 }
 
-/// Optional per-vertex `TEXCOORD_0` (glTF 2.0 "Vertex Attributes": VEC2 as float32, unorm8 or unorm16),
+// KHR_mesh_quantization allows the same integer formats for POSITION and TEXCOORD_n.
+fn attribute_width(component: u64) -> Option<usize> {
+    match component {
+        5120 | 5121 => Some(1),
+        5122 | 5123 => Some(2),
+        5126 => Some(4),
+        _ => None,
+    }
+}
+
+fn attribute_component(raw: &[u8], component: u64, normalized: bool) -> f64 {
+    let (value, max) = match component {
+        5120 => (f64::from(raw[0] as i8), 127.0),
+        5121 => (f64::from(raw[0]), 255.0),
+        5122 => (f64::from(i16::from_le_bytes([raw[0], raw[1]])), 32767.0),
+        5123 => (f64::from(u16::from_le_bytes([raw[0], raw[1]])), 65535.0),
+        _ => return f64::from(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])),
+    };
+    if normalized { (value / max).max(-1.0) } else { value }
+}
+
+/// Optional per-vertex `TEXCOORD_0` (VEC2, including KHR_mesh_quantization),
 /// moved by `xf` (the `KHR_texture_transform` the material's images sample it through) and
 /// flipped to Sculta's V-up convention so the GLB writer's `1 - v` gives back the transformed values.
 /// A layout this reader does not handle (another type, a count that is not POSITION's, no bufferView) drops the UVs.
@@ -521,11 +542,9 @@ fn read_texcoord0(
     let count = usize::try_from(acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
         .map_err(|_| "GLB TEXCOORD_0 count overflow")?;
     let normalized = acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
-    let comp_sz: usize = match (acc.get("componentType").and_then(|v| v.as_u64()), normalized) {
-        (Some(5126), _) => 4,
-        (Some(5121), true) => 1,
-        (Some(5123), true) => 2,
-        _ => return Ok(None),
+    let component = acc["componentType"].as_u64().unwrap_or(0);
+    let Some(comp_sz) = attribute_width(component) else {
+        return Ok(None);
     };
     if count != pos_count || acc.get("type").and_then(|v| v.as_str()) != Some("VEC2") {
         return Ok(None);
@@ -546,21 +565,15 @@ fn read_texcoord0(
     if stride < elem_sz || end.is_none_or(|e| e > bin.len()) {
         return Ok(None);
     }
-    let comp = |o: usize| -> f32 {
-        match comp_sz {
-            1 => bin[o] as f32 / 255.0,
-            2 => u16::from_le_bytes([bin[o], bin[o + 1]]) as f32 / 65535.0,
-            _ => {
-                let v = f32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]);
-                if v.is_finite() { v } else { 0.0 }
-            }
-        }
+    let comp = |o: usize| {
+        let v = attribute_component(&bin[o..], component, normalized);
+        if v.is_finite() { v } else { 0.0 }
     };
     Ok(Some(
         (0..count)
             .map(|i| {
                 let base = off + i * stride;
-                let (u, v) = (f64::from(comp(base)), f64::from(comp(base + comp_sz)));
+                let (u, v) = (comp(base), comp(base + comp_sz));
                 let [u, v] = xf.map(|r| {
                     let t = (r[0] * u + r[1] * v + r[2]) as f32;
                     if t.is_finite() { t } else { 0.0 }
@@ -962,12 +975,8 @@ pub(crate) fn read_glb_geometry(
             // KHR_mesh_quantization stores positions as (normalized) 8- or 16-bit integers.
             let pos_ctype = pos_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5126);
             let pos_normalized = pos_acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
-            let pos_comp = match pos_ctype {
-                5126 => 4usize,
-                5122 | 5123 => 2,
-                5120 | 5121 => 1,
-                other => return Err(format!("GLB unsupported POSITION componentType {other}")),
-            };
+            let pos_comp = attribute_width(pos_ctype)
+                .ok_or_else(|| format!("GLB unsupported POSITION componentType {pos_ctype}"))?;
             let pos_elem = 3 * pos_comp;
             let pos_stride = usize::try_from(pos_bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(pos_elem as u64))
                 .map_err(|_| "GLB POSITION stride overflow")?;
@@ -995,16 +1004,7 @@ pub(crate) fn read_glb_geometry(
             for i in 0..pos_count {
                 let p_off = pos_off + i * pos_stride;
                 let [x, y, z] = [0, 1, 2].map(|k| {
-                    let raw = &bin[p_off + k * pos_comp..];
-                    // Normalized integers decode per the glTF 2.0 accessor rules.
-                    let (value, max) = match pos_ctype {
-                        5120 => (f64::from(raw[0] as i8), 127.0),
-                        5121 => (f64::from(raw[0]), 255.0),
-                        5122 => (f64::from(i16::from_le_bytes([raw[0], raw[1]])), 32767.0),
-                        5123 => (f64::from(u16::from_le_bytes([raw[0], raw[1]])), 65535.0),
-                        _ => return f64::from(f32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]])),
-                    };
-                    if pos_normalized { (value / max).max(-1.0) } else { value }
+                    attribute_component(&bin[p_off + k * pos_comp..], pos_ctype, pos_normalized)
                 });
                 if !x.is_finite() || !y.is_finite() || !z.is_finite() {
                     return Err("GLB contains non-finite vertex".into());
