@@ -185,13 +185,13 @@ function assertInsideRoots(p, what) {
 
 function parseLogPath(argv, envLog) {
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--log" && i + 1 < argv.length) {
-      const val = argv[i + 1].trim();
-      if (val) return val;
-    } else if (argv[i].startsWith("--log=")) {
-      const val = argv[i].slice("--log=".length).trim();
-      if (val) return val;
+    const flag = argv[i];
+    if (flag !== "--log" && !flag.startsWith("--log=")) continue;
+    const path = (flag === "--log" ? argv[i + 1] : flag.slice("--log=".length))?.trim();
+    if (!path || (flag === "--log" && path.startsWith("--"))) {
+      throw new Error("--log requires a non-empty journal path");
     }
+    return path;
   }
   const envVal = typeof envLog === "string" ? envLog.trim() : "";
   return envVal || null;

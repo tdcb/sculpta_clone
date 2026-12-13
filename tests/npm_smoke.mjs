@@ -685,6 +685,18 @@ section(flange, 0.0)
   const failedExport = join(tmp, "blocked-export.glb");
   const skippedExport = join(tmp, "skipped-export.glb");
   mkdirSync(failedExport);
+  // An incomplete --log must not redirect session data into a file named --root or an inherited log.
+  const fallback = join(tmp, "inherited.jsonl");
+  for (const args of [["--log"], ["--log= "], ["--log", "--root", tmp]]) {
+    const result = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), ...args], {
+      cwd: tmp, encoding: "utf8", env: { ...process.env, SCULTA_MCP_LOG: fallback },
+      input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "inspect" } }) + "\n",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--log requires/);
+    assert.equal(existsSync(fallback), false);
+    assert.equal(existsSync(join(tmp, "--root")), false);
+  }
   const mcpLog = join(tmp, "mcp-session.jsonl");
   const requests = [
     { jsonrpc: "2.0", id: 1, method: "initialize", params: {} },
