@@ -635,6 +635,25 @@ def inspect_png_bytes(data: bytes) -> dict[str, Any]:
             f"bit_depth={bd}, color_type={ct}, interlace={ihdr['interlace']}"
         )
 
+    palette = next((body for tag, body in chunks if tag == "PLTE"), b"")
+    alpha = next((body for tag, body in chunks if tag == "tRNS"), b"")
+    if ct == 3 and (not palette or len(palette) % 3 or len(palette) > 768):
+        raise AssertionError("Missing or invalid indexed PNG palette")
+
+    def sampled_color(pixel: bytearray) -> tuple[int, ...]:
+        if ct == 3:
+            index = pixel[0]
+            if 3 * index >= len(palette):
+                raise AssertionError(f"PNG palette index {index} out of range")
+            rgb = tuple(palette[3 * index : 3 * index + 3])
+            opacity = alpha[index] if index < len(alpha) else 255
+        elif ct in (4, 6):
+            rgb, opacity = tuple(pixel[:-1]), pixel[-1]
+        else:
+            return tuple(pixel)
+        # Hidden color channels cannot make a transparent thumbnail non-blank.
+        return (*rgb, opacity) if opacity else (0,)
+
     bpp = bpp_map[ct]
     stride = w * bpp
     expected_len = h * (1 + stride)
@@ -673,7 +692,7 @@ def inspect_png_bytes(data: bytes) -> dict[str, Any]:
                 scan[i] = (scan[i] + _paeth_predictor(left, up, ul)) & 0xFF
         if y % step_y == 0 and len(distinct_colors) < 256:
             for x in range(0, w, step_x):
-                px = tuple(scan[x * bpp : x * bpp + min(3, bpp)])
+                px = sampled_color(scan[x * bpp : (x + 1) * bpp])
                 distinct_colors.add(px)
                 if len(distinct_colors) >= 256:
                     break
