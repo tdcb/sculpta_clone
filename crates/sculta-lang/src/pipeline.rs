@@ -438,6 +438,28 @@ fn whole_count(v: f64, ctx: &str) -> Result<usize, String> {
     whole_count_named(v, "count arguments (segs, levels, n, degree)", ctx)
 }
 
+/// Every PBR field on `Material` documents a range. Out-of-range values used to be clamped here
+/// without a word, so `emissive_strength=-7` silently dropped the whole emissive channel and a
+/// script asking for a red emissive part got a non-emissive one with no error.
+fn mat_in_range(v: f64, param: &str, lo: f64, hi: f64, ctx: &str) -> Result<f32, String> {
+    if !v.is_finite() || v < lo || v > hi {
+        return Err(format!(
+            "{ctx}: mat: {param} must be finite and in {lo}..={hi} (got {v})"
+        ));
+    }
+    Ok(v as f32)
+}
+
+/// `emissive_strength` is documented as `>= 0.0` with no upper bound.
+fn mat_non_negative(v: f64, param: &str, ctx: &str) -> Result<f32, String> {
+    if !v.is_finite() || v < 0.0 {
+        return Err(format!(
+            "{ctx}: mat: {param} must be finite and >= 0 (got {v})"
+        ));
+    }
+    Ok(v as f32)
+}
+
 /// Both dialects validate the level before casting it to an integer.
 pub(crate) fn make_icosphere(r: f64, level: f64, op_id: u32, ctx: &str) -> Result<PolyMesh, String> {
     use sculta_core::primitives::{icosphere_face_count, MAX_ICOSPHERE_SUBDIV as MAX};
@@ -3733,20 +3755,30 @@ impl<'a> Parser<'a> {
                 } else {
                     [0.78, 0.80, 0.84, 1.0]
                 };
-                let metallic = kw
-                    .get("metallic")
-                    .or_else(|| kw.get("m"))
-                    .or_else(|| pos.get(2))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0) as f32;
-                let roughness = kw
-                    .get("roughness")
-                    .or_else(|| kw.get("r"))
-                    .or_else(|| pos.get(3))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.5) as f32;
+                let metallic = mat_in_range(
+                    kw.get("metallic")
+                        .or_else(|| kw.get("m"))
+                        .or_else(|| pos.get(2))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(0.0),
+                    "metallic",
+                    0.0,
+                    1.0,
+                    &ctx,
+                )?;
+                let roughness = mat_in_range(
+                    kw.get("roughness")
+                        .or_else(|| kw.get("r"))
+                        .or_else(|| pos.get(3))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(0.5),
+                    "roughness",
+                    0.0,
+                    1.0,
+                    &ctx,
+                )?;
                 if let Some(av) = kw
                     .get("alpha")
                     .or_else(|| kw.get("opacity"))
@@ -3755,37 +3787,65 @@ impl<'a> Parser<'a> {
                 {
                     rgba[3] = av.as_num(&ctx)? as f32;
                 }
-                rgba = [
-                    rgba[0].clamp(0.0, 1.0),
-                    rgba[1].clamp(0.0, 1.0),
-                    rgba[2].clamp(0.0, 1.0),
-                    rgba[3].clamp(0.0, 1.0),
-                ];
+                // `RangeInclusive::contains` is false for NaN, so one range test covers non-finite too.
+                if !(0.0..=1.0).contains(&rgba[0])
+                    || !(0.0..=1.0).contains(&rgba[1])
+                    || !(0.0..=1.0).contains(&rgba[2])
+                {
+                    return Err(format!(
+                        "{ctx}: mat: color components must be finite and in 0..=1 (r={}, g={}, b={})",
+                        rgba[0], rgba[1], rgba[2]
+                    ));
+                }
+                if !(0.0..=1.0).contains(&rgba[3]) {
+                    return Err(format!(
+                        "{ctx}: mat: alpha must be finite and in 0..=1 (got {})",
+                        rgba[3]
+                    ));
+                }
                 let emissive = if let Some(ev) = kw.get("emissive") {
                     let v = ev.as_vec3(&ctx)?;
-                    [
-                        (v.x as f32).clamp(0.0, 1.0),
-                        (v.y as f32).clamp(0.0, 1.0),
-                        (v.z as f32).clamp(0.0, 1.0),
-                    ]
+                    if !(0.0..=1.0).contains(&v.x)
+                        || !(0.0..=1.0).contains(&v.y)
+                        || !(0.0..=1.0).contains(&v.z)
+                    {
+                        return Err(format!(
+                            "{ctx}: mat: emissive components must be finite and in 0..=1 (r={}, g={}, b={})",
+                            v.x, v.y, v.z
+                        ));
+                    }
+                    [v.x as f32, v.y as f32, v.z as f32]
                 } else {
                     [0.0, 0.0, 0.0]
                 };
-                let emissive_strength = kw
-                    .get("emissive_strength")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(1.0) as f32;
-                let transmission = kw
-                    .get("transmission")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0) as f32;
-                let ior = kw
-                    .get("ior")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(1.5) as f32;
+                let emissive_strength = mat_non_negative(
+                    kw.get("emissive_strength")
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(1.0),
+                    "emissive_strength",
+                    &ctx,
+                )?;
+                let transmission = mat_in_range(
+                    kw.get("transmission")
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(0.0),
+                    "transmission",
+                    0.0,
+                    1.0,
+                    &ctx,
+                )?;
+                let ior = mat_in_range(
+                    kw.get("ior")
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(1.5),
+                    "ior",
+                    1.0,
+                    3.0,
+                    &ctx,
+                )?;
                 let double_sided = kw
                     .get("double_sided")
                     .map(|v| v.as_bool(&ctx))
@@ -3799,12 +3859,12 @@ impl<'a> Parser<'a> {
                 let mat = sculta_core::Material {
                     name: mname,
                     color: rgba,
-                    metallic: metallic.clamp(0.0, 1.0),
-                    roughness: roughness.clamp(0.0, 1.0),
+                    metallic,
+                    roughness,
                     emissive,
-                    emissive_strength: emissive_strength.max(0.0),
-                    transmission: transmission.clamp(0.0, 1.0),
-                    ior: ior.clamp(1.0, 3.0),
+                    emissive_strength,
+                    transmission,
+                    ior,
                     double_sided,
                     ..Default::default()
                 };
