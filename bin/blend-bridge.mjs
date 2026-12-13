@@ -4,13 +4,24 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdir, realpath, unlink, writeFile } from "node:fs/promises";
+import { mkdir, realpath, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 let seq = 0;
+
+async function outputState(path) {
+  try {
+    const file = await stat(path, { bigint: true });
+    if (!file.isFile() || file.size === 0n) return null;
+    return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
 
 /** Convert `.glb` bytes into a `.blend` file using a local Blender executable. */
 export async function writeBlendFromGlbBytes(glbBytes, outPath) {
@@ -19,6 +30,7 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
   await mkdir(dirname(outPath), { recursive: true });
   const absOut = join(await realpath(dirname(outPath)), basename(outPath));
 
+  const before = await outputState(absOut);
   const tmpGlb = join(tmpdir(), `sculta_blend_bridge_${process.pid}_${++seq}.glb`);
   await writeFile(tmpGlb, glbBytes);
 
@@ -45,6 +57,10 @@ export async function writeBlendFromGlbBytes(glbBytes, outPath) {
         await execFileAsync(bin, ["--background", "--factory-startup", "--python-exit-code", "1", "--python-expr", py], {
           timeout: timeoutMs,
         });
+        const after = await outputState(absOut);
+        if (!after || after === before) {
+          throw new Error(`Blender exited without writing a new non-empty file at '${absOut}'`);
+        }
         return;
       } catch (err) {
         if (err && err.code === "ENOENT") {

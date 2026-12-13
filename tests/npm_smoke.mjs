@@ -1117,6 +1117,18 @@ section(flange, 0.0)
     "#!/usr/bin/env node\nconst m = process.argv.at(-1).match(/save_as_mainfile\\(filepath=(\".*\")\\)/);\nrequire(\"fs\").writeFileSync(JSON.parse(m[1]), \"BLEND\");\n",
     { mode: 0o755 }
   );
+  const silentBlender = join(tmp, "silent-blender.cjs");
+  writeFileSync(silentBlender, "#!/usr/bin/env node\nprocess.exit(0);\n", { mode: 0o755 });
+  const silentOut = join(rootDir, "silent.blend");
+  for (const previous of [null, "", "previous project"]) {
+    if (previous !== null) writeFileSync(silentOut, previous);
+    const result = spawnSync(process.execPath, [cli, "eval", "--json", "--out", silentOut], {
+      ...boxInput, env: { ...process.env, BLENDER_BIN: silentBlender },
+    });
+    assert.equal(result.status, 1);
+    assert.match(JSON.parse(result.stdout).error, /without writing/);
+    if (previous !== null) assert.equal(readFileSync(silentOut, "utf8"), previous);
+  }
   const fakeBrokenBlender = join(__dirname, "fixtures", "blender-python-error.sh");
   const failedBlend = join(rootDir, "failed.blend");
   const failedBlendRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta.mjs"), "eval", "--json", "--out", failedBlend], {
