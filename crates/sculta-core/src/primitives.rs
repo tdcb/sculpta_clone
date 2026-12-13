@@ -1409,6 +1409,92 @@ pub fn make_sheet(
     Ok(m)
 }
 
+/// Upper bound on heightfield points, the same as `make_sheet`'s (a 256 x 256 grid).
+pub const HEIGHTFIELD_MAX_POINTS: usize = 65_536;
+
+/// Closed relief solid from a grid of heights: `heights[r][c]` is the top at column `c`, row `r`.
+/// The grid spans `size.0` along X and `size.1` along Y, centred on the origin, with row 0 at -Y.
+/// The walls drop straight down from the border to a flat base at `base`, which must be below
+/// every height. Faces are tagged `top`, `side` and `bottom`.
+pub fn make_heightfield(
+    heights: &[Vec<f64>],
+    size: (f64, f64),
+    base: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let rows = heights.len();
+    let cols = heights.first().map_or(0, Vec::len);
+    if rows < 2 || cols < 2 {
+        return Err(format!(
+            "heightfield needs at least 2 rows and 2 columns of heights (got {rows} x {cols})"
+        ));
+    }
+    if rows * cols > HEIGHTFIELD_MAX_POINTS {
+        return Err(format!(
+            "heightfield grid too large ({rows} x {cols} > {HEIGHTFIELD_MAX_POINTS} heights)"
+        ));
+    }
+    let (w, d) = size;
+    if !w.is_finite() || !d.is_finite() || w <= 1e-9 || d <= 1e-9 {
+        return Err(format!("heightfield size must be finite and > 0 (got {w} x {d})"));
+    }
+    if !base.is_finite() {
+        return Err(format!("heightfield base must be finite (got {base})"));
+    }
+    let mut lowest = (f64::INFINITY, 0, 0);
+    for (r, row) in heights.iter().enumerate() {
+        if row.len() != cols {
+            return Err(format!(
+                "heightfield row {r} has {} heights, expected {cols} like row 0",
+                row.len()
+            ));
+        }
+        for (c, &h) in row.iter().enumerate() {
+            if !h.is_finite() {
+                return Err(format!("heightfield height at row {r}, column {c} is not finite"));
+            }
+            if h < lowest.0 {
+                lowest = (h, r, c);
+            }
+        }
+    }
+    if base >= lowest.0 {
+        return Err(format!(
+            "heightfield base ({base}) must be below the lowest height ({} at row {}, column {})",
+            lowest.0, lowest.1, lowest.2
+        ));
+    }
+
+    let x_at = |c: usize| -0.5 * w + w * c as f64 / (cols - 1) as f64;
+    let y_at = |r: usize| -0.5 * d + d * r as f64 / (rows - 1) as f64;
+    let mut m = PolyMesh::new();
+    let mut top = vec![vec![0usize; cols]; rows];
+    let mut bot = vec![vec![0usize; cols]; rows];
+    for r in 0..rows {
+        for c in 0..cols {
+            top[r][c] = m.add_vert(Vec3::new(x_at(c), y_at(r), heights[r][c]));
+            bot[r][c] = m.add_vert(Vec3::new(x_at(c), y_at(r), base));
+        }
+    }
+    for r in 0..(rows - 1) {
+        for c in 0..(cols - 1) {
+            m.add_face(smallvec![top[r][c], top[r][c + 1], top[r + 1][c + 1], top[r + 1][c]], op_id, Some("top"));
+            m.add_face(smallvec![bot[r][c], bot[r + 1][c], bot[r + 1][c + 1], bot[r][c + 1]], op_id, Some("bottom"));
+        }
+    }
+    let (lr, lc) = (rows - 1, cols - 1);
+    for c in 0..lc {
+        m.add_face(smallvec![top[0][c], bot[0][c], bot[0][c + 1], top[0][c + 1]], op_id, Some("side"));
+        m.add_face(smallvec![top[lr][c + 1], bot[lr][c + 1], bot[lr][c], top[lr][c]], op_id, Some("side"));
+    }
+    for r in 0..lr {
+        m.add_face(smallvec![top[r + 1][0], bot[r + 1][0], bot[r][0], top[r][0]], op_id, Some("side"));
+        m.add_face(smallvec![top[r][lc], bot[r][lc], bot[r + 1][lc], top[r + 1][lc]], op_id, Some("side"));
+    }
+    m.ensure_outward_winding();
+    Ok(m)
+}
+
 /// Rings per pitch that `make_thread` keeps for the trapezoid profile.
 pub const THREAD_RINGS_PER_PITCH: usize = 8;
 /// Upper bound on thread rings (256 turns at full resolution; 2048 x 96 segs < 200k verts).

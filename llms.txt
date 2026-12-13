@@ -57,6 +57,7 @@ cargo build --release
   - `tube([(x,y,z), ...], r=0.08, closed=false)`
   - `extrude2d([(x,y), ...], z0=0, z1=1, holes=)`
   - `loft([(z, [(x,y), ...]), ...], segs=24)` (`segs` 8..128)
+  - `heightfield([[h, ...], ...] or "dem.asc", size=(w,d), base=0, z_scale=1)` (closed relief, at most 256 x 256 heights)
   - `thread(r_minor, r_major, pitch, turns, segs=28)` (`segs` 12..96)
   - `sweep([(x,y), ...], [(x,y,z), ...], closed=false)`
   - `text3d("TEXT", height=0.5, depth=0.1)` (`size=` alias supported)

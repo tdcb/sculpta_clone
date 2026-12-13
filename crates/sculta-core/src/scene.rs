@@ -423,6 +423,16 @@ impl Scene {
         Ok(mesh)
     }
 
+    /// Bytes of an attached asset or (if `allow_fs_import`) of a file inside the allowed roots,
+    /// under the same rules and messages as `load()`, for readers that do not return a mesh.
+    pub fn read_asset_bytes(&self, path_or_key: &str) -> Result<Vec<u8>, String> {
+        if let Some(bytes) = self.assets.get(path_or_key) {
+            return Ok(bytes.clone());
+        }
+        let path = self.resolve_import_path(path_or_key)?;
+        std::fs::read(&path).map_err(|e| format!("cannot read '{path_or_key}': {e}"))
+    }
+
     fn resolve_import_path(&self, path_or_key: &str) -> Result<std::path::PathBuf, String> {
         let target = Path::new(path_or_key);
         if !self.allow_fs_import {

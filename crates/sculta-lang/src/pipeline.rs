@@ -642,6 +642,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "pipe" | "hollow_cyl" => 5,
         "loft" => 3,
         "sheet" => 3,
+        "heightfield" => 1,
         "thread" | "helix" => 5,
         "sweep" => 2,
         "text3d" | "text" => 3,
@@ -747,6 +748,7 @@ const CALL_NAMES: &[&str] = &[
     "hollow_cyl",
     "loft",
     "sheet",
+    "heightfield",
     "thread",
     "helix",
     "sweep",
@@ -963,6 +965,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
         "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "exact", "rot", "rotate", "at", "center", "z0"],
         "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "rot", "rotate", "at", "center", "z0"],
+        "heightfield" => &["heights", "file", "size", "base", "z_scale", "rot", "rotate", "at", "center"],
         "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
         "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
@@ -3048,6 +3051,56 @@ impl<'a> Parser<'a> {
                     .transpose()?
                     .unwrap_or(false);
                 sculta_core::primitives::make_sheet(&grid, thickness, wrap_u, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "heightfield" => {
+                let src = kw
+                    .get("heights")
+                    .or_else(|| kw.get("file"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing heights: a list of rows such as [[0, 1], [1, 2]], or an .asc file"))?;
+                let (heights, spacing) = match src {
+                    Val::Str(path) => {
+                        let ext = std::path::Path::new(path)
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if ext != "asc" {
+                            return Err(format!("{ctx}: reads ESRI ASCII grids (.asc); got '.{ext}'"));
+                        }
+                        let bytes = self.scene.read_asset_bytes(path).map_err(|e| format!("{ctx}: {e}"))?;
+                        let grid = sculta_core::import::parse_esri_ascii_grid(&String::from_utf8_lossy(&bytes))
+                            .map_err(|e| format!("{ctx}: {e}"))?;
+                        (grid.heights, grid.cellsize)
+                    }
+                    _ => {
+                        let not_rows = || {
+                            format!("{ctx}: expected a list of rows of heights, such as [[0, 1], [1, 2]], or an .asc file")
+                        };
+                        let Val::List(rows) = src else { return Err(not_rows()) };
+                        let mut heights = Vec::with_capacity(rows.len());
+                        for row in rows {
+                            let Val::List(vals) = row else { return Err(not_rows()) };
+                            heights.push(vals.iter().map(|v| v.as_num(&ctx)).collect::<Result<Vec<f64>, String>>()?);
+                        }
+                        (heights, 1.0)
+                    }
+                };
+                let z_scale = get_num_any(usize::MAX, &["z_scale"], Some(1.0))?;
+                let heights: Vec<Vec<f64>> =
+                    heights.into_iter().map(|row| row.into_iter().map(|h| h * z_scale).collect()).collect();
+                let cols = heights.first().map_or(0, Vec::len);
+                let size = match kw.get("size") {
+                    Some(Val::List(wd)) if wd.len() == 2 => (wd[0].as_num(&ctx)?, wd[1].as_num(&ctx)?),
+                    Some(_) => return Err(format!("{ctx}: size= takes (width, depth)")),
+                    None => (
+                        cols.saturating_sub(1) as f64 * spacing,
+                        heights.len().saturating_sub(1) as f64 * spacing,
+                    ),
+                };
+                let base = get_num_any(usize::MAX, &["base"], Some(0.0))?;
+                sculta_core::primitives::make_heightfield(&heights, size, base, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
             "thread" | "helix" => {

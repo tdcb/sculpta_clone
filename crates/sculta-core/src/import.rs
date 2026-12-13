@@ -1407,6 +1407,76 @@ pub(crate) fn step_import_hint(ext: &str) -> Option<String> {
     ))
 }
 
+/// A grid of heights read from an ESRI ASCII grid (`.asc`), south row first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EsriGrid {
+    /// `heights[r][c]`: row 0 is the southern edge, column 0 the western one.
+    pub heights: Vec<Vec<f64>>,
+    /// Spacing between neighbouring values, in the file's horizontal unit.
+    pub cellsize: f64,
+}
+
+/// Parse an ESRI ASCII grid: `ncols`, `nrows`, `cellsize` and the optional `xllcorner`/`xllcenter`,
+/// `yllcorner`/`yllcenter` and `NODATA_value` headers (any case), then `nrows` rows of `ncols`
+/// values, north row first. A NODATA cell is an error: there is no height to put there.
+pub fn parse_esri_ascii_grid(text: &str) -> Result<EsriGrid, String> {
+    let mut tokens = text.split_whitespace().peekable();
+    let (mut ncols, mut nrows, mut cellsize, mut nodata) = (None, None, None, None);
+    while let Some(key) = tokens.next_if(|t| t.starts_with(|c: char| c.is_ascii_alphabetic())) {
+        let key = key.to_ascii_lowercase();
+        let raw = tokens.next().ok_or(format!("ESRI ASCII grid: header '{key}' has no value"))?;
+        let value: f64 = raw
+            .parse()
+            .map_err(|_| format!("ESRI ASCII grid: header '{key}' value '{raw}' is not a number"))?;
+        match key.as_str() {
+            "ncols" => ncols = Some(value),
+            "nrows" => nrows = Some(value),
+            "cellsize" => cellsize = Some(value),
+            "nodata_value" => nodata = Some(value),
+            "xllcorner" | "xllcenter" | "yllcorner" | "yllcenter" => {}
+            _ => return Err(format!("ESRI ASCII grid: unknown header '{key}'")),
+        }
+    }
+    let count = |v: Option<f64>, key: &str| -> Result<usize, String> {
+        let v = v.ok_or(format!("ESRI ASCII grid: missing header '{key}'"))?;
+        if v.fract() == 0.0 && (1.0..=65_536.0).contains(&v) {
+            Ok(v as usize)
+        } else {
+            Err(format!("ESRI ASCII grid: '{key}' must be a whole number from 1 to 65536 (got {v})"))
+        }
+    };
+    let (ncols, nrows) = (count(ncols, "ncols")?, count(nrows, "nrows")?);
+    let cellsize = cellsize.ok_or("ESRI ASCII grid: missing header 'cellsize'")?;
+    if !cellsize.is_finite() || cellsize <= 0.0 {
+        return Err(format!("ESRI ASCII grid: 'cellsize' must be > 0 (got {cellsize})"));
+    }
+    let mut values = Vec::with_capacity(ncols.saturating_mul(nrows).min(1 << 20));
+    for (i, raw) in tokens.enumerate() {
+        let v: f64 = raw
+            .parse()
+            .map_err(|_| format!("ESRI ASCII grid: value {} ('{raw}') is not a number", i + 1))?;
+        values.push(v);
+    }
+    if values.len() != ncols * nrows {
+        return Err(format!(
+            "ESRI ASCII grid: expected {} values ({nrows} rows x {ncols} columns), found {}",
+            ncols * nrows,
+            values.len()
+        ));
+    }
+    if let Some(nd) = nodata {
+        let missing = values.iter().filter(|&&v| v == nd).count();
+        if missing > 0 {
+            let (verb, it) = if missing == 1 { ("cell is", "it") } else { ("cells are", "them") };
+            return Err(format!(
+                "ESRI ASCII grid: {missing} {verb} NODATA ({nd}); fill {it} before building a heightfield"
+            ));
+        }
+    }
+    let heights = values.chunks(ncols).rev().map(<[f64]>::to_vec).collect();
+    Ok(EsriGrid { heights, cellsize })
+}
+
 /// Import mesh bytes by format extension (`glb`, `obj`, `stl`) with optional `yup` override for `.glb`.
 pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
     match ext.trim_start_matches('.').to_lowercase().as_str() {
