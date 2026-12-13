@@ -1,7 +1,7 @@
 //! Automatic post-operation topological & geometric invariant checker.
 
 use crate::math::{Aabb, Vec3};
-use crate::mesh::PolyMesh;
+use crate::mesh::{PolyMesh, Tag};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::collections::BTreeMap;
@@ -680,7 +680,13 @@ impl LintReport {
     /// `EMPTY_SCENE` is left out: the eval observation already says `parts=0`.
     pub fn critique_text(&self) -> Option<String> {
         let mut lines = Vec::with_capacity(self.findings.len());
-        for f in self.findings.iter().filter(|f| f.code != "EMPTY_SCENE") {
+        // Only warnings are auto-critique: an intended (info) finding stays out of `eval`'s
+        // zero-token-when-clean channel and is shown by an explicit `sculta lint` instead.
+        for f in self
+            .findings
+            .iter()
+            .filter(|f| f.code != "EMPTY_SCENE" && matches!(f.severity, LintSeverity::Warn))
+        {
             lines.push(format!(
                 "lint[{}|{}]: {}: {}",
                 f.severity.as_str(),
@@ -738,7 +744,24 @@ pub fn lint_part_invariants(
     opts: LintOptions,
     out: &mut Vec<LintFinding>,
 ) {
-    lint_part(name, inv, 1, || 0, total_parts, opts, out);
+    lint_part(name, inv, &[], 1, || 0, total_parts, opts, out);
+}
+
+/// The first of `kinds` annotated on a part, if any.
+fn intended<'a>(intents: &'a [Tag], kinds: &[&str]) -> Option<&'a str> {
+    intents
+        .iter()
+        .map(|t| t.as_str())
+        .find(|t| kinds.contains(t))
+}
+
+/// An intended finding stays visible as info instead of warning.
+pub(crate) fn severity_for(intent: Option<&str>) -> LintSeverity {
+    if intent.is_some() {
+        LintSeverity::Info
+    } else {
+        LintSeverity::Warn
+    }
 }
 
 /// [`lint_part_invariants`], where `sealed_cavities` of `inv.components` are the inner boundary
@@ -746,6 +769,7 @@ pub fn lint_part_invariants(
 pub(crate) fn lint_part(
     name: &str,
     inv: &MeshInvariants,
+    intents: &[Tag],
     placement_count: usize,
     sealed_cavities: impl FnOnce() -> usize,
     total_parts: usize,
@@ -808,14 +832,21 @@ pub(crate) fn lint_part(
     if diag > 1e-12 && inv.surface_area > 1e-18 {
         let wall_proxy = (2.0 * inv.volume / inv.surface_area) / diag;
         if wall_proxy < opts.wall_proxy_min {
+            let intent = intended(intents, &["sheet", "display"]);
             out.push(LintFinding {
-                severity: LintSeverity::Warn,
+                severity: severity_for(intent),
                 code: "THIN_WALL".into(),
                 part: name.into(),
-                message: format!(
-                    "paper-thin geometry (wall_proxy={wall_proxy:.4} < {:.4})",
-                    opts.wall_proxy_min
-                ),
+                message: match intent {
+                    Some(k) => format!(
+                        "paper-thin geometry (wall_proxy={wall_proxy:.4} < {:.4}; intended: {k})",
+                        opts.wall_proxy_min
+                    ),
+                    None => format!(
+                        "paper-thin geometry (wall_proxy={wall_proxy:.4} < {:.4})",
+                        opts.wall_proxy_min
+                    ),
+                },
             });
         }
     }
@@ -828,11 +859,17 @@ pub(crate) fn lint_part(
             opts.aspect_max
         };
         if aspect > limit {
+            let intent = intended(intents, &["display"]);
             out.push(LintFinding {
-                severity: LintSeverity::Warn,
+                severity: severity_for(intent),
                 code: "EXTREME_ASPECT".into(),
                 part: name.into(),
-                message: format!("extreme aspect ratio ({aspect:.1}:1 > {limit:.1}:1)"),
+                message: match intent {
+                    Some(k) => format!(
+                        "extreme aspect ratio ({aspect:.1}:1 > {limit:.1}:1; intended: {k})"
+                    ),
+                    None => format!("extreme aspect ratio ({aspect:.1}:1 > {limit:.1}:1)"),
+                },
             });
         }
     }

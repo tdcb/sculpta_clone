@@ -120,6 +120,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
     - Two definitions under one name keep that name on export (valid glTF, but Blender renames the second `name.001`). For a colour palette, pass or build a distinct name per colour: `def book(c, n) = box(1,1,1) | mat("book_" + n, color=c)` — `+` joins strings and numbers (`"tile_" + i` → `tile_0`).
     - Colors are display **sRGB** (`0..1`) and automatically converted to linear RGB in glTF `.glb` export (matching Sculta's PNG preview).
     - Use `alpha=0.25` (or `opacity=0.25` / 4-tuple `color=(1,1,1,0.25)`) for translucent steam/smoke/tinted glass (`alphaMode: "BLEND"` in `.glb`), `transmission=0.85, ior=1.33` for refractive water/glass (`KHR_materials_transmission`), and `emissive=(1.0, 0.78, 0.45), emissive_strength=2.0` for glowing lamps/shoji/screens.
+  - `intent("seated"|"reveal"|"display"|"sheet")` — mark a contact or a thin part as deliberate: `seated` excuses `PART_INTERSECTION`, `reveal` excuses `GRAZING_GAP`, `display` excuses `THIN_WALL` and `EXTREME_ASPECT`, and `sheet` excuses `THIN_WALL`. The finding stays visible as `INFO` (named with the intent) in an explicit lint report but no longer makes the scene dirty, so `clean` stays true. Either part of a contact pair may carry the annotation.
   - `del("name")` — remove a named part from the scene.
   - `section(part, z)` — returns 2D cross-section loop count & area at plane `Z`.
   - `clearance(a, b)` — returns exact minimum 3D distance between parts `a` and `b`.

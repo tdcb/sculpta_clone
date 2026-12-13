@@ -590,6 +590,11 @@ pub struct PolyMesh {
     /// This local lint hint is cleared when separate meshes are combined.
     #[serde(skip)]
     pub placement_count: usize,
+    /// Lint intent annotations from `intent("seated"|"reveal"|"display"|"sheet")`. The matching
+    /// lint finding is reported as intended instead of as a warning. Cleared when separate meshes
+    /// are combined; never serialized or exported.
+    #[serde(skip)]
+    pub intents: Vec<Tag>,
     next_lineage: LineageId,
     /// Geometry fingerprint (see [`PolyMesh::geometry_fingerprint`]) of the state in which this
     /// mesh was last proven free of self-intersections. Any later edit of `verts` or of a face's
@@ -659,10 +664,33 @@ impl PolyMesh {
             render_meta: None,
             surfaces: Vec::new(),
             placement_count: 1,
+            intents: Vec::new(),
             next_lineage: 1,
             si_cert: None,
             manifold_cert: None,
         }
+    }
+
+    /// Record a lint intent annotation (`seated`, `reveal`, `display` or `sheet`).
+    /// Duplicates are ignored.
+    pub fn add_intent(&mut self, intent: impl Into<Tag>) {
+        let intent = intent.into();
+        if !self.intents.iter().any(|t| t == &intent) {
+            self.intents.push(intent);
+        }
+    }
+
+    /// Whether this part carries the `intent` annotation.
+    pub fn has_intent(&self, intent: &str) -> bool {
+        self.intents.iter().any(|t| t == intent)
+    }
+
+    /// The first annotation among `kinds`, if any.
+    pub fn intent_of(&self, kinds: &[&str]) -> Option<&str> {
+        self.intents
+            .iter()
+            .map(|t| t.as_str())
+            .find(|t| kinds.contains(t))
     }
 
     /// Explicit tangent-frame generation mode, if configured.
@@ -1780,6 +1808,8 @@ impl PolyMesh {
     pub fn append_mesh(&mut self, other: &PolyMesh) {
         if !other.faces.is_empty() {
             self.placement_count = 1;
+            // Intent describes the whole part; a merged part is no longer the annotated one.
+            self.intents.clear();
         }
         let offset = self.verts.len();
         self.verts.extend_from_slice(&other.verts);

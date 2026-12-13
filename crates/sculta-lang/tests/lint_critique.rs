@@ -1,4 +1,4 @@
-use sculta_core::{ContactKind, LintOptions, Scene};
+use sculta_core::{ContactKind, LintOptions, LintSeverity, Scene};
 use sculta_lang::{eval_script, Dialect};
 
 fn eval_clean_scene(code: &str) -> Scene {
@@ -149,14 +149,15 @@ fn layer_a_lint_detects_all_failure_modes() {
         include_raw_box: true,
         ..LintOptions::default()
     });
-    assert!(!r_raw.clean);
+    // Info findings are advisory: they do not dirty the report or the auto-critique.
+    assert!(r_raw.clean);
     assert!(
         r_raw.findings.iter().any(|f| f.code == "RAW_BOX"),
         "{:?}",
         r_raw.findings
     );
-    let critique = r_raw.critique_text().expect("expected critique lines");
-    assert!(critique.contains("lint[INFO|RAW_BOX]: b:"), "{critique}");
+    assert!(r_raw.critique_text().is_none());
+    assert!(r_raw.full_text().contains("INFO|RAW_BOX"), "{}", r_raw.full_text());
 }
 
 #[test]
@@ -481,4 +482,89 @@ fn lint_of_an_empty_scene_says_nothing_was_checked() {
         assert!(report.clean, "{code}: {:?}", report.findings);
         assert_eq!(report.full_text(), "OK lint: 0 findings", "{code}");
     }
+}
+
+#[test]
+fn intent_annotations_excuse_matching_findings() {
+    // A 5 mm reveal next to a 20 m wall is a deliberate detail, not a micro-gap.
+    let reveal_unannotated = eval_clean_scene(
+        "wall = box(20, 1, 5)\n\
+         trim = box(1, 1, 1, at=(0, 1.005, 0))",
+    );
+    let plain = reveal_unannotated.lint(LintOptions::default());
+    assert!(!plain.clean);
+    assert!(
+        plain.findings.iter().any(|f| f.code == "GRAZING_GAP"),
+        "{:?}",
+        plain.findings
+    );
+
+    let reveal = eval_clean_scene(
+        "wall = box(20, 1, 5)\n\
+         trim = box(1, 1, 1, at=(0, 1.005, 0)) | intent(\"reveal\")",
+    );
+    let report = reveal.lint(LintOptions::default());
+    assert!(report.clean, "{:?}", report.findings);
+    assert!(
+        !report.findings.iter().any(|f| matches!(f.severity, LintSeverity::Warn)),
+        "{:?}",
+        report.findings
+    );
+    let text = report.full_text();
+    assert!(text.contains("INFO|GRAZING_GAP"), "{text}");
+    assert!(text.contains("reveal"), "{text}");
+    assert!(report.critique_text().is_none(), "{:?}", report.critique_text());
+
+    // A mismatched intent excuses nothing.
+    let mismatched = eval_clean_scene(
+        "wall = box(20, 1, 5)\n\
+         trim = box(1, 1, 1, at=(0, 1.005, 0)) | intent(\"seated\")",
+    );
+    assert!(!mismatched.lint(LintOptions::default()).clean);
+
+    // Seated parts are meant to interpenetrate.
+    let clash = "a = box(2, 2, 2)\n\
+                 b = box(2, 2, 2, at=(1, 0, 0))";
+    assert!(!eval_clean_scene(clash).lint(LintOptions::default()).clean);
+    let seated = eval_clean_scene(
+        "a = box(2, 2, 2)\n\
+         b = box(2, 2, 2, at=(1, 0, 0)) | intent(\"seated\")",
+    );
+    let report = seated.lint(LintOptions::default());
+    assert!(report.clean, "{:?}", report.findings);
+    assert!(report.full_text().contains("INFO|PART_INTERSECTION"), "{}", report.full_text());
+
+    // A render-only backdrop is thin and extreme on purpose.
+    let cove = eval_clean_scene("units(\"cm\")\ncove = box(600, 400, 1)");
+    let plain = cove.lint(LintOptions::default());
+    assert!(plain.findings.iter().any(|f| f.code == "THIN_WALL"), "{:?}", plain.findings);
+    assert!(
+        plain.findings.iter().any(|f| f.code == "EXTREME_ASPECT"),
+        "{:?}",
+        plain.findings
+    );
+    let display = eval_clean_scene("units(\"cm\")\ncove = box(600, 400, 1) | intent(\"display\")");
+    let report = display.lint(LintOptions::default());
+    assert!(report.clean, "{:?}", report.findings);
+    assert!(report.full_text().contains("INFO|THIN_WALL"), "{}", report.full_text());
+    assert!(report.full_text().contains("INFO|EXTREME_ASPECT"), "{}", report.full_text());
+
+    // 0.5 mm carton board is sheet stock.
+    let carton = eval_clean_scene("units(\"mm\")\ncarton = box(70, 40, 120) | shell(0.5, open_top=true)");
+    assert!(
+        carton.lint(LintOptions::default()).findings.iter().any(|f| f.code == "THIN_WALL")
+    );
+    let sheet = eval_clean_scene(
+        "units(\"mm\")\ncarton = box(70, 40, 120) | shell(0.5, open_top=true) | intent(\"sheet\")",
+    );
+    let report = sheet.lint(LintOptions::default());
+    assert!(report.clean, "{:?}", report.findings);
+    assert!(report.full_text().contains("INFO|THIN_WALL"), "{}", report.full_text());
+
+    // Unknown intents are rejected with the accepted list.
+    let mut scene = Scene::new();
+    let err = eval_script(&mut scene, Dialect::Pipe, "p = box(1, 1, 1) | intent(\"bogus\")")
+        .expect_err("unknown intent must fail");
+    assert!(err.contains("unknown intent"), "{err}");
+    assert!(err.contains("seated"), "{err}");
 }

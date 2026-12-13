@@ -13,7 +13,7 @@ use crate::features::{extract_features, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::invariants::{DisplayVolume, MeshInvariants};
 use crate::math::{Aabb, Vec3};
-use crate::mesh::{Pivot, PolyMesh};
+use crate::mesh::{Pivot, PolyMesh, Tag};
 use crate::ops;
 use crate::primitives;
 use crate::selector::{EdgeSelector, FaceSelector};
@@ -129,6 +129,8 @@ struct ContactMesh<'a> {
     transform: Option<Trs>,
     bounds: Aabb,
     transformed: std::cell::OnceCell<PolyMesh>,
+    /// Lint intent annotations of the part or instance prototype.
+    intents: &'a [Tag],
 }
 
 impl ContactMesh<'_> {
@@ -2521,7 +2523,7 @@ impl Scene {
 
     /// Run deterministic Layer A geometric craftsmanship lint & pairwise assembly contact graph.
     pub fn lint(&self, opts: crate::invariants::LintOptions) -> crate::invariants::LintReport {
-        use crate::invariants::{lint_part, LintFinding, LintReport, LintSeverity};
+        use crate::invariants::{lint_part, severity_for, LintFinding, LintReport, LintSeverity};
         use crate::spatial::{classify_contact, ContactKind, PartContact};
 
         let mut findings: Vec<LintFinding> = Vec::new();
@@ -2554,6 +2556,7 @@ impl Scene {
             lint_part(
                 name,
                 &entry.inv,
+                &entry.mesh.intents,
                 entry.mesh.placement_count,
                 || entry.sealed_cavities(),
                 total_objs,
@@ -2590,6 +2593,7 @@ impl Scene {
                 lint_part(
                     inst_name,
                     &inv,
+                    &first.mesh.intents,
                     first.mesh.placement_count,
                     cavities,
                     total_objs,
@@ -2639,6 +2643,7 @@ impl Scene {
                     max: Vec3::from_array(part.inv.bbox_max),
                 },
                 transformed: Default::default(),
+                intents: &part.mesh.intents,
             });
         }
         for instances in self.instances.values() {
@@ -2653,6 +2658,7 @@ impl Scene {
                     transform: (!inst.trs.is_identity()).then_some(inst.trs),
                     bounds: inst.trs.transform_aabb(local),
                     transformed: Default::default(),
+                    intents: &inst.mesh.intents,
                 });
             }
         }
@@ -2744,21 +2750,46 @@ impl Scene {
                     min_distance: dist,
                 });
             }
+            // Either side may carry the annotation: a reveal belongs to the trim, a seat to the
+            // rock. The finding stays visible as info, named with the intent.
+            let pair_intent = |kinds: &[&str]| -> Option<&str> {
+                a.intents
+                    .iter()
+                    .chain(b.intents.iter())
+                    .map(|t| t.as_str())
+                    .find(|t| kinds.contains(t))
+            };
             match kind {
-                ContactKind::Intersecting => findings.push(LintFinding {
-                    severity: LintSeverity::Warn,
-                    code: "PART_INTERSECTION".into(),
-                    part: format!("{}<->{}", a.name, b.name),
-                    message: "parts volumetrically interpenetrate (add clearance or boolean-union)".into(),
-                }),
-                ContactKind::NearGap => findings.push(LintFinding {
-                    severity: LintSeverity::Warn,
-                    code: "GRAZING_GAP".into(),
-                    part: format!("{}<->{}", a.name, b.name),
-                    message: format!(
-                        "unintended micro-gap (min_dist={dist:.5}); seat flush with on()/align() or widen clearance"
-                    ),
-                }),
+                ContactKind::Intersecting => {
+                    let intent = pair_intent(&["seated"]);
+                    findings.push(LintFinding {
+                        severity: severity_for(intent),
+                        code: "PART_INTERSECTION".into(),
+                        part: format!("{}<->{}", a.name, b.name),
+                        message: match intent {
+                            Some(k) => format!(
+                                "parts volumetrically interpenetrate (intended: {k})"
+                            ),
+                            None => "parts volumetrically interpenetrate (add clearance or boolean-union)".into(),
+                        },
+                    });
+                }
+                ContactKind::NearGap => {
+                    let intent = pair_intent(&["reveal"]);
+                    findings.push(LintFinding {
+                        severity: severity_for(intent),
+                        code: "GRAZING_GAP".into(),
+                        part: format!("{}<->{}", a.name, b.name),
+                        message: match intent {
+                            Some(k) => format!(
+                                "micro-gap (min_dist={dist:.5}; intended: {k})"
+                            ),
+                            None => format!(
+                                "unintended micro-gap (min_dist={dist:.5}); seat flush with on()/align() or widen clearance"
+                            ),
+                        },
+                    });
+                }
                 ContactKind::FlushContact | ContactKind::Disjoint => {}
             }
         }
@@ -2778,7 +2809,11 @@ impl Scene {
         }
 
         LintReport {
-            clean: findings.is_empty(),
+            // Info findings are advisory (intended contact, opt-in raw box): only a warning
+            // makes a scene dirty.
+            clean: !findings
+                .iter()
+                .any(|f| matches!(f.severity, LintSeverity::Warn)),
             findings,
             contacts,
         }

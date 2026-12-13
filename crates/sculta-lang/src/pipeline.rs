@@ -675,6 +675,7 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
         "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
         "decimate" | "lod" | "remesh" | "group" => 1,
         "flat" => 0,
+        "intent" => 1,
         "pivot" => 1,
         "smooth" | "unwrap" | "uv" => 2,
         "tangents" => 3,
@@ -835,6 +836,7 @@ const PIPE_OP_NAMES: &[&str] = &[
     "lod",
     "smooth",
     "flat",
+    "intent",
     "solidify",
     "deform",
     "unwrap",
@@ -1017,6 +1019,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "pattern_radial" | "radial" => &["count", "n", "r", "radius", "axis", "union"],
         "decimate" | "lod" => &["ratio", "faces", "target_faces"],
         "smooth" => &["angle", "weighted"],
+        "intent" => &["kind"],
         "pivot" => &["mode", "at"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
         "deform" => &[
@@ -1101,6 +1104,7 @@ fn is_inplace_refinement_op(name: &str) -> bool {
             | "lod"
             | "smooth"
             | "flat"
+            | "intent"
             | "solidify"
             | "deform"
             | "unwrap"
@@ -2759,7 +2763,7 @@ impl<'a> Parser<'a> {
             | "extrude" | "inset" | "subsurf" | "subdiv" | "move" | "translate" | "rot"
             | "rotate" | "scale" | "align_z0" | "align" | "on" | "place_on" | "mirror"
             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "mat" | "material"
-            | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
+            | "color" | "decimate" | "lod" | "smooth" | "flat" | "intent" | "solidify" | "deform"
             | "unwrap" | "uv" | "tangents" | "decal_anchor" | "anchor" | "vcolor"
             | "bake_color" | "remesh" | "bisect" | "pivot" => {
                 if pos.is_empty() {
@@ -4022,6 +4026,24 @@ impl<'a> Parser<'a> {
             "flat" => {
                 mesh.smooth_angle_deg = None;
                 mesh.weighted_normals = false;
+                Ok(mesh)
+            }
+            "intent" => {
+                let raw = kw
+                    .get("kind")
+                    .or_else(|| pos.first())
+                    .ok_or(format!(
+                        "{ctx}: missing intent (seated|reveal|display|sheet)"
+                    ))?
+                    .as_str(&ctx)?;
+                match raw {
+                    "seated" | "reveal" | "display" | "sheet" => mesh.add_intent(raw),
+                    other => {
+                        return Err(format!(
+                            "{ctx}: unknown intent '{other}' (valid: seated, reveal, display, sheet)"
+                        ))
+                    }
+                }
                 Ok(mesh)
             }
             "pivot" => {

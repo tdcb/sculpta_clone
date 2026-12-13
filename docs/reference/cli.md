@@ -101,6 +101,8 @@ Use [`sculta-print check part.sculta`](../../contribute/sculta-print.md) to chec
 | `SCULTA_BOOLEAN_APPROXIMATE` | warn | A Boolean operation in the scene history used a shifted tool. The shift distance does not bound the error in the result. Reported on `scene`. |
 | `EMPTY_SCENE` | warn | The scene has no part or instance to check. `eval --critique` omits this warning because the observation already says `parts=0`. |
 
+Annotate a deliberate contact or thin part with `intent("seated"|"reveal"|"display"|"sheet")` on the part: `seated` excuses `PART_INTERSECTION`, `reveal` excuses `GRAZING_GAP`, `display` excuses `THIN_WALL` and `EXTREME_ASPECT`, and `sheet` excuses `THIN_WALL`. The finding is still listed as `info` (named with the intent) by `sculta lint`, but it does not make the report dirty (`clean` stays true) and `eval --critique` stays silent for it. Either part of a contact pair may carry the annotation.
+
 ## Environment variables
 
 | Variable | Surface | Default | Effect |
