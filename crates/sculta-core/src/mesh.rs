@@ -128,12 +128,23 @@ fn default_ior() -> f32 {
     1.5
 }
 
+/// Imported glTF alpha behavior independent of the base color factor.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum GlbAlphaMode {
+    Blend,
+    Mask { cutoff: f32 },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Material {
     pub name: String,
     /// Display sRGB `[r, g, b]` plus linear `alpha` in `0.0..=1.0`.
     /// Converted to linear RGB on glTF 2.0 `baseColorFactor` export.
     pub color: [f32; 4],
+    /// Retain image and vertex alpha semantics on GLB round trips.
+    /// Authored materials use the color factor when this is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glb_alpha_mode: Option<GlbAlphaMode>,
     pub metallic: f32,
     pub roughness: f32,
     /// Display sRGB emissive color `[r, g, b]` in `0.0..=1.0` (all zeros = non-emissive).
@@ -171,6 +182,7 @@ impl Default for Material {
             transmission: 0.0,
             ior: 1.5,
             double_sided: false,
+            glb_alpha_mode: None,
             base_color_tex: None,
             emissive_tex: None,
         }
@@ -467,10 +479,14 @@ impl DecalAnchor {
 }
 
 impl Material {
-    /// True when the material uses alpha blending (`color[3] < 1.0`).
+    /// True for imported BLEND or a translucent authored color.
     #[inline]
     pub fn is_alpha_blended(&self) -> bool {
-        self.color[3] < 1.0 - 1e-4
+        match self.glb_alpha_mode {
+            Some(GlbAlphaMode::Blend) => true,
+            Some(GlbAlphaMode::Mask { .. }) => false,
+            None => self.color[3] < 1.0 - 1e-4,
+        }
     }
 
     /// True when any emissive channel is non-zero with positive strength.

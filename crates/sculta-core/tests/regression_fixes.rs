@@ -962,3 +962,77 @@ fn summary_reports_non_finite_vertices() {
     let line = sculta_core::MeshInvariants::compute(&mesh).summary_line("box");
     assert!(line.contains("WT=BAD") && line.contains(" NaN=1 "), "{line}");
 }
+
+#[test]
+fn glb_alpha_survives_material_json() {
+    let glb = write_glb_bytes(&textured_box(), true).expect("export");
+    let (mut doc, bin) = parse_glb(&glb);
+    for (mode, factor, cutoff) in [
+        ("OPAQUE", 0.25, None),
+        ("BLEND", 1.0, None),
+        ("MASK", 0.5, None),
+        ("MASK", 1.0, Some(0.5001_f32)),
+    ] {
+        let mat = &mut doc["materials"][0];
+        mat["alphaMode"] = mode.into();
+        mat["pbrMetallicRoughness"]["baseColorFactor"][3] = factor.into();
+        if let Some(value) = cutoff {
+            mat["alphaCutoff"] = value.into();
+        }
+        let mut mesh = read_glb_bytes(&assemble_glb(&doc, bin)).expect("import");
+        let json = serde_json::to_string(&mesh.materials[0]).expect("save");
+        mesh.materials[0] = serde_json::from_str(&json).expect("restore");
+        let out = write_glb_bytes(&mesh, true).expect("export restored");
+        let (output, _) = parse_glb(&out);
+        let m = &output["materials"][0];
+        assert_eq!(m["alphaMode"].as_str().unwrap_or("OPAQUE"), mode);
+        if mode == "MASK" {
+            assert_eq!(m["alphaCutoff"].as_f64().unwrap_or(0.5) as f32, cutoff.unwrap_or(0.5));
+        } else {
+            assert!(m.get("alphaCutoff").is_none());
+        }
+    }
+}
+
+#[test]
+fn glb_alpha_distinguishes_otherwise_identical_labels() {
+    let glb = write_glb_bytes(&textured_box(), true).expect("export");
+    let (mut doc, bin) = parse_glb(&glb);
+    let mut cases = [
+        ("solid", "OPAQUE", None),
+        ("film", "BLEND", None),
+        ("low", "MASK", Some(0.5_f32)),
+        ("high", "MASK", Some(0.5001)),
+        ("copy", "MASK", Some(0.5)),
+    ];
+    for _ in 0..2 {
+        let meshes: Vec<_> = cases.iter().map(|&(_, mode, cutoff)| {
+            let mat = &mut doc["materials"][0];
+            mat["alphaMode"] = mode.into();
+            mat.as_object_mut().expect("material").remove("alphaCutoff");
+            if let Some(value) = cutoff {
+                mat["alphaCutoff"] = value.into();
+            }
+            Arc::new(read_glb_bytes(&assemble_glb(&doc, bin)).expect("import"))
+        }).collect();
+        let parts: Vec<_> = cases.iter().enumerate().map(|(i, &(name, _, _))| {
+            (name, &meshes[i], [i as f64 * 2.0, 0.0, 0.0])
+        }).collect();
+        let bytes = write_scene_glb_bytes(&parts, true).expect("write scene");
+        let (output, _) = parse_glb(&bytes);
+        let nodes = output["nodes"].as_array().expect("nodes");
+        let mesh_id = |name: &str| {
+            nodes.iter().find(|n| n["name"] == name).expect("node")["mesh"]
+                .as_u64().expect("mesh") as usize
+        };
+        for (name, mode, cutoff) in cases {
+            let prim = &output["meshes"][mesh_id(name)]["primitives"][0];
+            let mat = &output["materials"][prim["material"].as_u64().expect("slot") as usize];
+            assert_eq!(mat["alphaMode"].as_str().unwrap_or("OPAQUE"), mode);
+            assert_eq!(mat["alphaCutoff"].as_f64().map(|v| v as f32), cutoff);
+        }
+        assert_eq!(mesh_id("low"), mesh_id("copy"));
+        assert_eq!(output["materials"].as_array().expect("materials").len(), 4);
+        cases.reverse();
+    }
+}

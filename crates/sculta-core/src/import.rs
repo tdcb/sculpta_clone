@@ -2,7 +2,7 @@
 //! Designed for fast, deterministic headless server item processing & CAD round-tripping.
 
 use crate::math::{Aabb, Vec3};
-use crate::mesh::{Material, PolyMesh, Texture};
+use crate::mesh::{GlbAlphaMode, Material, PolyMesh, Texture};
 use serde_json::Value;
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
@@ -1010,7 +1010,14 @@ pub(crate) fn read_glb_geometry(
                     let mval = mats_arr?.get(mi)?;
                     let pbr = mval.get("pbrMetallicRoughness");
                     // glTF 2.0: alpha is ignored unless alphaMode is BLEND or MASK (default OPAQUE).
-                    let uses_alpha = matches!(mval.get("alphaMode").and_then(|v| v.as_str()), Some("BLEND" | "MASK"));
+                    let glb_alpha_mode = match mval["alphaMode"].as_str() {
+                        Some("BLEND") => Some(GlbAlphaMode::Blend),
+                        Some("MASK") => Some(GlbAlphaMode::Mask {
+                            cutoff: mval["alphaCutoff"].as_f64().unwrap_or(0.5) as f32,
+                        }),
+                        _ => None,
+                    };
+                    let uses_alpha = glb_alpha_mode.is_some();
                     let col = pbr
                         .and_then(|p| p.get("baseColorFactor"))
                         .and_then(|v| v.as_array())
@@ -1068,6 +1075,7 @@ pub(crate) fn read_glb_geometry(
                     out.materials.push(Material {
                         name,
                         color: col,
+                        glb_alpha_mode,
                         metallic,
                         roughness,
                         emissive,

@@ -3,7 +3,7 @@
 
 use crate::analytic::ortho_ref_dir;
 use crate::math::Vec3;
-use crate::mesh::{Material, PolyMesh, TangentMode, Texture};
+use crate::mesh::{GlbAlphaMode, Material, PolyMesh, TangentMode, Texture};
 use crate::units::Unit;
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
@@ -57,7 +57,7 @@ pub(crate) fn linear_rgba_to_srgb(rgba: [f32; 4]) -> [f32; 4] {
 
 /// Build a spec-compliant glTF 2.0 material JSON object from a Sculta `Material`.
 /// Converts sRGB `color[0..3]` and `emissive[0..3]` to linear RGB per glTF 2.0,
-/// emits `alphaMode: "BLEND"` whenever `color[3] < 1.0`, and records any used KHR
+/// preserves imported alpha modes, and records any used KHR
 /// material extensions (`KHR_materials_transmission`, `KHR_materials_ior`,
 /// `KHR_materials_emissive_strength`) in `used_extensions`.
 fn build_gltf_material(
@@ -73,7 +73,10 @@ fn build_gltf_material(
             "roughnessFactor": mat.roughness.clamp(0.0, 1.0)
         }
     });
-    if mat.is_alpha_blended() {
+    if let Some(GlbAlphaMode::Mask { cutoff }) = mat.glb_alpha_mode {
+        obj["alphaMode"] = serde_json::json!("MASK");
+        obj["alphaCutoff"] = serde_json::json!(cutoff);
+    } else if mat.is_alpha_blended() {
         obj["alphaMode"] = serde_json::json!("BLEND");
     }
     if mat.double_sided {
@@ -200,21 +203,6 @@ impl<'a> GlbTextures<'a> {
             textures.collect::<Vec<_>>().into(),
         ]
     }
-}
-
-fn gltf_material_dedup_key(mat: &Material) -> String {
-    format!(
-        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}",
-        mat.name,
-        mat.color,
-        mat.metallic,
-        mat.roughness,
-        mat.emissive,
-        mat.emissive_strength,
-        mat.transmission,
-        mat.ior,
-        mat.double_sided,
-    )
 }
 
 /// Compute deterministic triplanar box UV coordinates for vertex `p` on a face with normal `n`.
@@ -1336,13 +1324,8 @@ pub(crate) fn write_grouped_scene_glb(
                 let mat = &mesh.materials[p.gid];
                 let mut obj = build_gltf_material(mat, &mut used_extensions);
                 textures.attach(&mut obj, mat, !p.uvs.is_empty());
-                // Same factors but different images (or none) must stay separate materials.
-                let key = format!(
-                    "{}:{}:{}",
-                    gltf_material_dedup_key(mat),
-                    obj["pbrMetallicRoughness"]["baseColorTexture"],
-                    obj["emissiveTexture"]
-                );
+                // Compare the actual glTF material, including alpha rules and texture bindings.
+                let key = obj.to_string();
                 let mslot = *mat_dedup.entry(key).or_insert_with(|| {
                     let idx = gltf_materials.len();
                     gltf_materials.push(obj);
