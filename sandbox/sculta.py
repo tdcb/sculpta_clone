@@ -163,7 +163,11 @@ def eval_pipe(
     if out is not None:
         args.extend(["--out", str(out)])
     if render is not None:
-        args.extend(["--render", str(render), "--size", str(size)])
+        args.extend(["--render", str(render)])
+    if render is not None or (out is not None and any(
+        path.strip().lower().endswith(".png") for path in str(out).split(",")
+    )):
+        args.extend(["--size", str(size)])
         if view is not None:
             args.extend(["--view", view])
     if draw is not None:
