@@ -1,0 +1,44 @@
+# Minimal clay-blockout walker scene for sculta-animate demos (Z-up, metres, facing -Y).
+stage = box(9.0, 9.0, 0.12)
+  | move(0, 0, -0.06)
+  | mat("stage", color=(0.82, 0.84, 0.86))
+
+crate_ref = box(0.9, 0.9, 0.9)
+  | move(-2.0, 1.3, 0.45)
+  | mat("prop", color=(0.68, 0.71, 0.76))
+
+pillar_ref = cyl(0.32, 2.2)
+  | move(2.1, 1.6, 1.1)
+  | mat("prop", color=(0.64, 0.68, 0.74))
+
+torso = box(0.46, 0.25, 0.58)
+  | move(0, 0, 1.07)
+  | mat("clay", color=(0.76, 0.77, 0.79))
+
+chest_bar = box(0.30, 0.04, 0.09)
+  | move(0, -0.135, 1.18)
+  | mat("facing", color=(0.16, 0.48, 0.92))
+
+head = sphere(0.18, segs=24, rings=16)
+  | move(0, 0, 1.56)
+  | mat("clay", color=(0.78, 0.79, 0.81))
+
+face_bar = box(0.20, 0.04, 0.06)
+  | move(0, -0.17, 1.57)
+  | mat("facing", color=(0.16, 0.48, 0.92))
+
+arm_l = box(0.15, 0.16, 0.62)
+  | move(0.33, 0, 1.03)
+  | mat("clay", color=(0.74, 0.75, 0.78))
+
+arm_r = box(0.15, 0.16, 0.62)
+  | move(-0.33, 0, 1.03)
+  | mat("clay", color=(0.74, 0.75, 0.78))
+
+leg_l = box(0.17, 0.19, 0.78)
+  | move(0.14, 0, 0.39)
+  | mat("clay", color=(0.71, 0.72, 0.75))
+
+leg_r = box(0.17, 0.19, 0.78)
+  | move(-0.14, 0, 0.39)
+  | mat("clay", color=(0.71, 0.72, 0.75))

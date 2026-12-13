@@ -1,0 +1,37 @@
+{
+  "fps": 24,
+  "frames": 48,
+  "width": 1280,
+  "height": 720,
+  "ssaa": 1,
+  "lighting": {
+    "mode": "world",
+    "key_dir": [0.50, -0.62, 0.68],
+    "fill_dir": [-0.62, -0.42, 0.34]
+  },
+  "camera": {
+    "projection": "perspective",
+    "orbit": {
+      "center": [0.0, 0.0, 0.95],
+      "radius": 5.4,
+      "azimuth_start_deg": 0,
+      "azimuth_end_deg": 360,
+      "elevation_deg": 22,
+      "loop_seamless": true,
+      "fov_y_degrees": 38
+    }
+  },
+  "tracks": {
+    "arm_l": {
+      "pivot": [0.33, 0.0, 1.32],
+      "keyframes": [
+        { "frame": 0,  "rotate_deg": [0, 0, 0],   "ease": "ease_in_out" },
+        { "frame": 12, "rotate_deg": [0, -135, 0], "ease": "ease_in_out" },
+        { "frame": 20, "rotate_deg": [0, -110, 0], "ease": "ease_in_out" },
+        { "frame": 28, "rotate_deg": [0, -140, 0], "ease": "ease_in_out" },
+        { "frame": 36, "rotate_deg": [0, -115, 0], "ease": "ease_in_out" },
+        { "frame": 47, "rotate_deg": [0, 0, 0] }
+      ]
+    }
+  }
+}

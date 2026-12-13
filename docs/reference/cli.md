@@ -58,6 +58,7 @@ The default `quad` shows front, right, top and isometric views. When a projected
   Each image dimension accepts 1 through 2048 pixels. The near plane is 0.0001 times
   the eye-to-target distance. These frames can be stored in a list for a camera path.
 - WASM: `sculta render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
+- Opt-in camera-path, orbit, and rigid-body animation rendering (MP4 / PNG sequence / raw RGB24) lives in the opt-in [`sculta-animate`](sculta-animate.md) crate (`cargo build --release -p sculta-animate`).
 
 ### `draw`
 
@@ -106,6 +107,7 @@ Use [`sculta-print check part.sculta`](../../contribute/sculta-print.md) to chec
 | Variable | Surface | Default | Effect |
 | --- | --- | --- | --- |
 | `BLENDER_BIN` | Native `sculta`/`sculta-mcp` and Node `sculta`/`sculta-mcp` | `blender` on `PATH` (or macOS `/Applications/Blender.app/Contents/MacOS/Blender`) | Path to local Blender binary invoked when exporting `.blend`. |
+| `FFMPEG_BIN` | Opt-in `sculta-animate` | `ffmpeg` on `PATH` | Path to local `ffmpeg` binary invoked by `sculta-animate render --out video.mp4` (overridden by `--ffmpeg`). |
 | `SCULTA_BIN` | `sandbox/sculta.py` | Auto-discovered | Explicit path to static `sculta` binary in air-gapped Python sandboxes. |
 
 ## Native vs WASM parity matrix

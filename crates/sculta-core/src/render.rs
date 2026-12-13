@@ -15,8 +15,185 @@ use std::path::Path;
 
 mod blend;
 mod camera;
-pub use camera::Camera;
+pub use camera::{Camera, LEGACY_MAX_CAMERA_DIM, MAX_CAMERA_DIM, MAX_RENDER_PIXELS};
 use camera::Frame;
+
+const DEFAULT_BG_TOP: [u8; 3] = [246, 248, 252];
+const DEFAULT_BG_BOTTOM: [u8; 3] = [234, 237, 244];
+
+/// Coordinate space for the preview rasterizer's directional key and fill lights.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum LightRig {
+    /// Lights follow the active camera basis (default for single-view studio previews).
+    #[default]
+    CameraRelative,
+    /// Lights stay fixed in right-handed Z-up world coordinates; vectors point toward the lights.
+    World { key_dir: [f64; 3], fill_dir: [f64; 3] },
+}
+
+/// Rendering options for explicit-camera RGB frames.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraRenderOptions {
+    pub light_rig: LightRig,
+    pub bg_top: [u8; 3],
+    pub bg_bottom: [u8; 3],
+    /// Optional fixed eye-space `(near, far)` depth window (`0 < near < far`) to prevent
+    /// frame-to-frame depth normalization flicker during animation playback.
+    pub depth_range: Option<(f64, f64)>,
+    /// Supersampling factor (`1` = native, `2` = 2x2 box-filtered antialiasing).
+    pub ssaa: usize,
+    /// Maximum allowed output width or height before supersampling.
+    pub max_dim: usize,
+}
+
+impl Default for CameraRenderOptions {
+    fn default() -> Self {
+        Self {
+            light_rig: LightRig::CameraRelative,
+            bg_top: DEFAULT_BG_TOP,
+            bg_bottom: DEFAULT_BG_BOTTOM,
+            depth_range: None,
+            ssaa: 1,
+            max_dim: MAX_CAMERA_DIM,
+        }
+    }
+}
+
+fn normalize_vec3_safe(v: [f64; 3]) -> Option<Vec3> {
+    if !v.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    let scale = v[0].abs().max(v[1].abs()).max(v[2].abs());
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let s = Vec3::new(v[0] / scale, v[1] / scale, v[2] / scale);
+    let len = s.len();
+    if !len.is_finite() || len <= 1e-12 {
+        return None;
+    }
+    Some(s / len)
+}
+
+#[derive(Clone, Copy)]
+enum EdgeBias {
+    FixedScale(f32),
+    Perspective { infinity_depth: f32 },
+}
+
+fn clip_line_2d_z(
+    p0: [f32; 3],
+    p1: [f32; 3],
+    vp: (i32, i32, i32, i32),
+) -> Option<([f32; 3], [f32; 3])> {
+    if vp.0 >= vp.2 || vp.1 >= vp.3 {
+        return None;
+    }
+    if !p0.iter().all(|v| v.is_finite()) || !p1.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // Bound to pixel coordinates that round strictly inside [vp.0, vp.2 - 1] x [vp.1, vp.3 - 1].
+    let xmin = f64::from(vp.0) - 0.49;
+    let xmax = f64::from(vp.2 - 1) + 0.49;
+    let ymin = f64::from(vp.1) - 0.49;
+    let ymax = f64::from(vp.3 - 1) + 0.49;
+    let mut a = [f64::from(p0[0]), f64::from(p0[1]), f64::from(p0[2])];
+    let mut b = [f64::from(p1[0]), f64::from(p1[1]), f64::from(p1[2])];
+    let outcode = |p: [f64; 3]| -> u8 {
+        let mut c = 0u8;
+        if p[0] < xmin {
+            c |= 1;
+        } else if p[0] > xmax {
+            c |= 2;
+        }
+        if p[1] < ymin {
+            c |= 4;
+        } else if p[1] > ymax {
+            c |= 8;
+        }
+        c
+    };
+    let mut c0 = outcode(a);
+    let mut c1 = outcode(b);
+    for _ in 0..8 {
+        if (c0 | c1) == 0 {
+            let r0 = [a[0] as f32, a[1] as f32, a[2] as f32];
+            let r1 = [b[0] as f32, b[1] as f32, b[2] as f32];
+            if !r0.iter().all(|v| v.is_finite()) || !r1.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            return Some((r0, r1));
+        }
+        if (c0 & c1) != 0 {
+            return None;
+        }
+        let out = if c0 != 0 { c0 } else { c1 };
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let dz = b[2] - a[2];
+        let clipped = if (out & 8) != 0 {
+            if dy.abs() <= 1e-12 {
+                return None;
+            }
+            let t = ((ymax - a[1]) / dy).clamp(0.0, 1.0);
+            [a[0] + dx * t, ymax, a[2] + dz * t]
+        } else if (out & 4) != 0 {
+            if dy.abs() <= 1e-12 {
+                return None;
+            }
+            let t = ((ymin - a[1]) / dy).clamp(0.0, 1.0);
+            [a[0] + dx * t, ymin, a[2] + dz * t]
+        } else if (out & 2) != 0 {
+            if dx.abs() <= 1e-12 {
+                return None;
+            }
+            let t = ((xmax - a[0]) / dx).clamp(0.0, 1.0);
+            [xmax, a[1] + dy * t, a[2] + dz * t]
+        } else {
+            if dx.abs() <= 1e-12 {
+                return None;
+            }
+            let t = ((xmin - a[0]) / dx).clamp(0.0, 1.0);
+            [xmin, a[1] + dy * t, a[2] + dz * t]
+        };
+        if !clipped.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        if out == c0 {
+            a = clipped;
+            c0 = outcode(a);
+        } else {
+            b = clipped;
+            c1 = outcode(b);
+        }
+    }
+    None
+}
+
+fn downsample_rgb_2x(src: &[u8], out_w: usize, out_h: usize) -> Vec<u8> {
+    let src_w = out_w * 2;
+    let src_stride = src_w * 3;
+    let mut dst = vec![0u8; out_w * out_h * 3];
+    for y in 0..out_h {
+        let row0 = &src[(y * 2) * src_stride..(y * 2 + 1) * src_stride];
+        let row1 = &src[(y * 2 + 1) * src_stride..(y * 2 + 2) * src_stride];
+        let out_row = &mut dst[y * out_w * 3..(y + 1) * out_w * 3];
+        for x in 0..out_w {
+            let s0 = x * 6;
+            let s1 = s0 + 3;
+            let d = x * 3;
+            for c in 0..3 {
+                let sum = u16::from(row0[s0 + c])
+                    + u16::from(row0[s1 + c])
+                    + u16::from(row1[s0 + c])
+                    + u16::from(row1[s1 + c])
+                    + 2;
+                out_row[d + c] = (sum >> 2) as u8;
+            }
+        }
+    }
+    dst
+}
 
 thread_local! {
     static RENDER_POOL: RefCell<Framebuffer> = const {
@@ -178,7 +355,12 @@ fn raster_order(z0: f32, z1: f32, z2: f32) -> [usize; 3] {
 }
 
 impl Framebuffer {
+    #[cfg(test)]
     fn reset(&mut self, w: usize, h: usize) {
+        self.reset_with_bg(w, h, DEFAULT_BG_TOP, DEFAULT_BG_BOTTOM);
+    }
+
+    fn reset_with_bg(&mut self, w: usize, h: usize, bg_top: [u8; 3], bg_bottom: [u8; 3]) {
         self.w = w;
         self.h = h;
         let rgb_len = w * h * 3;
@@ -186,12 +368,18 @@ impl Framebuffer {
             self.rgb.resize(rgb_len, 0);
         }
         let inv_h = 1.0f32 / (h.max(1) as f32);
+        let top = [f32::from(bg_top[0]), f32::from(bg_top[1]), f32::from(bg_top[2])];
+        let delta = [
+            f32::from(bg_bottom[0]) - top[0],
+            f32::from(bg_bottom[1]) - top[1],
+            f32::from(bg_bottom[2]) - top[2],
+        ];
         // Subtle studio vertical gradient — fill 8 pixels (24 bytes) at a time for SIMD stores
         for (y, row) in self.rgb.chunks_exact_mut(w * 3).enumerate() {
             let t = y as f32 * inv_h;
-            let r = (246.0 - 12.0 * t) as u8;
-            let g = (248.0 - 11.0 * t) as u8;
-            let b = (252.0 - 8.0 * t) as u8;
+            let r = (top[0] + delta[0] * t).clamp(0.0, 255.0) as u8;
+            let g = (top[1] + delta[1] * t).clamp(0.0, 255.0) as u8;
+            let b = (top[2] + delta[2] * t).clamp(0.0, 255.0) as u8;
             let pat = [
                 r, g, b, r, g, b, r, g, b, r, g, b,
                 r, g, b, r, g, b, r, g, b, r, g, b,
@@ -692,20 +880,24 @@ impl Framebuffer {
 
     fn draw_line_z(
         &mut self,
-        p0: [f32; 3],
-        p1: [f32; 3],
+        orig_p0: [f32; 3],
+        orig_p1: [f32; 3],
         color: [u8; 3],
-        infinity_depth: Option<f32>,
+        edge_bias: EdgeBias,
         vp: (i32, i32, i32, i32),
     ) {
+        let orig_nonempty = (orig_p1[0] - orig_p0[0]).abs().max((orig_p1[1] - orig_p0[1]).abs()) > 0.0;
+        let Some((p0, p1)) = clip_line_2d_z(orig_p0, orig_p1, vp) else {
+            return;
+        };
         let dx = p1[0] - p0[0];
         let dy = p1[1] - p0[1];
         let steps = dx.abs().max(dy.abs()).ceil() as i32;
         let max_steps = (self.w.max(self.h) * 2).max(2048) as i32;
-        if steps <= 0 || steps > max_steps {
+        if steps < 0 || steps > max_steps || (steps == 0 && !orig_nonempty) {
             return;
         }
-        let inv = 1.0 / (steps as f32);
+        let inv = if steps == 0 { 0.0 } else { 1.0 / (steps as f32) };
         for s in 0..=steps {
             let t = s as f32 * inv;
             let x = (p0[0] + dx * t).round() as i32;
@@ -718,7 +910,10 @@ impl Framebuffer {
             // In perspective, z(infinity) - z is proportional to 1 / eye distance.
             // Cap the combined bias at 0.35% of that range so that a near object
             // cannot expose distant edges. Keep the original rounding at full bias.
-            let scale = infinity_depth.map_or(1.0, |limit| (limit - z).clamp(0.0, 1.0));
+            let scale = match edge_bias {
+                EdgeBias::Perspective { infinity_depth } => (infinity_depth - z).clamp(0.0, 1.0),
+                EdgeBias::FixedScale(s) => s,
+            };
             if z - 0.0025 * scale <= self.zbuf[pi] + 0.001 * scale {
                 let ci = pi * 3;
                 if !self.alpha.is_empty() && self.alpha[pi] < 255 {
@@ -1136,8 +1331,111 @@ pub fn render_camera_png_bytes(mesh: &PolyMesh, camera: &Camera) -> Result<Vec<u
     let frame = Frame::new(camera, mesh)?;
     let clipped = frame.clip(mesh);
     let vp = (0, 0, camera.width as i32, camera.height as i32);
-    render_framebuffer(clipped.as_ref().unwrap_or(mesh), camera.width, camera.height,
-        &[("", frame.axes, vp)], PreviewOptions::default(), Some(&frame))
+    render_framebuffer(
+        clipped.as_ref().unwrap_or(mesh),
+        camera.width,
+        camera.height,
+        &[("", frame.axes, vp)],
+        PreviewOptions::default(),
+        Some(&frame),
+    )
+}
+
+/// Render one explicitly framed view directly to tightly packed RGB24 bytes (`width * height * 3`),
+/// supporting world-space lighting, custom background gradients, fixed depth ranges, and 2x SSAA.
+pub fn render_camera_rgb_with_options(
+    mesh: &PolyMesh,
+    camera: &Camera,
+    options: &CameraRenderOptions,
+) -> Result<Vec<u8>, String> {
+    render_parts_camera_rgb_with_options(&[mesh], camera, options)
+}
+
+/// Render multiple independent parts into one explicitly framed RGB24 buffer while preserving
+/// each part's own smoothing angle, weighted-normal setting, and material fallback independently.
+pub fn render_parts_camera_rgb_with_options(
+    parts: &[&PolyMesh],
+    camera: &Camera,
+    options: &CameraRenderOptions,
+) -> Result<Vec<u8>, String> {
+    if options.ssaa != 1 && options.ssaa != 2 {
+        return Err(format!("ssaa must be 1 or 2 (got {})", options.ssaa));
+    }
+    if options.max_dim == 0 || camera.width == 0 || camera.height == 0 {
+        return Err("camera width, height, and max_dim must be positive".into());
+    }
+    if camera.width > options.max_dim || camera.height > options.max_dim {
+        return Err(format!(
+            "camera width and height must each be in 1..={} (got {}x{})",
+            options.max_dim, camera.width, camera.height
+        ));
+    }
+    if let LightRig::World { key_dir, fill_dir } = options.light_rig {
+        if normalize_vec3_safe(key_dir).is_none() || normalize_vec3_safe(fill_dir).is_none() {
+            return Err("world light_rig key_dir and fill_dir must be finite non-zero vectors".into());
+        }
+    }
+    let render_w = camera
+        .width
+        .checked_mul(options.ssaa)
+        .ok_or_else(|| "supersampled render width overflow".to_string())?;
+    let render_h = camera
+        .height
+        .checked_mul(options.ssaa)
+        .ok_or_else(|| "supersampled render height overflow".to_string())?;
+    let mut scaled_cam = camera.clone();
+    scaled_cam.width = render_w;
+    scaled_cam.height = render_h;
+    let max_internal_dim = options.max_dim.saturating_mul(options.ssaa);
+    let frame = Frame::new_for_parts_with_options(
+        &scaled_cam,
+        parts,
+        options.depth_range,
+        max_internal_dim,
+    )?;
+    let clipped: Vec<Option<PolyMesh>> = parts.iter().map(|part| frame.clip(part)).collect();
+    let active_parts: Vec<&PolyMesh> = parts
+        .iter()
+        .zip(&clipped)
+        .map(|(&orig, c)| c.as_ref().unwrap_or(orig))
+        .collect();
+    let vp = (0, 0, render_w as i32, render_h as i32);
+    let out_w = camera.width;
+    let out_h = camera.height;
+    let ssaa = options.ssaa;
+    render_framebuffer_parts_with(
+        &active_parts,
+        render_w,
+        render_h,
+        &[("", frame.axes, vp)],
+        PreviewOptions { transparent: false, hide_labels: true },
+        Some(&frame),
+        options.light_rig,
+        options.bg_top,
+        options.bg_bottom,
+        |fb| {
+            if ssaa == 2 {
+                downsample_rgb_2x(&fb.rgb, out_w, out_h)
+            } else {
+                fb.rgb.clone()
+            }
+        },
+    )
+}
+
+/// Encode packed 8-bit RGB24 pixels (`width * height * 3` bytes) into a PNG byte stream.
+pub fn encode_rgb_png(width: u32, height: u32, rgb: &[u8]) -> Result<Vec<u8>, String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| "PNG buffer dimensions overflow".to_string())?;
+    if width == 0 || height == 0 || rgb.len() != expected {
+        return Err(format!(
+            "RGB buffer size mismatch: expected {expected} bytes for {width}x{height}, got {}",
+            rgb.len()
+        ));
+    }
+    Ok(encode_png_slices(width as usize, height as usize, rgb, &[]))
 }
 
 fn render_framebuffer(
@@ -1148,7 +1446,38 @@ fn render_framebuffer(
     options: PreviewOptions,
     frame: Option<&Frame>,
 ) -> Result<Vec<u8>, String> {
-    if frame.is_none() && (mesh.faces.is_empty() || mesh.verts.is_empty()) {
+    render_framebuffer_parts_with(
+        &[mesh],
+        width,
+        height,
+        views,
+        options,
+        frame,
+        LightRig::CameraRelative,
+        DEFAULT_BG_TOP,
+        DEFAULT_BG_BOTTOM,
+        encode_png,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal rasterizer entry shared by PNG previews and multi-part animation RGB frames"
+)]
+fn render_framebuffer_parts_with<R>(
+    parts: &[&PolyMesh],
+    width: usize,
+    height: usize,
+    views: &[ViewSpec<'_>],
+    options: PreviewOptions,
+    frame: Option<&Frame>,
+    light_rig: LightRig,
+    bg_top: [u8; 3],
+    bg_bottom: [u8; 3],
+    finish: impl FnOnce(&Framebuffer) -> R,
+) -> Result<R, String> {
+    let any_geometry = parts.iter().any(|m| !m.faces.is_empty() && !m.verts.is_empty());
+    if frame.is_none() && !any_geometry {
         return Err("cannot render empty mesh".into());
     }
 
@@ -1166,150 +1495,172 @@ fn render_framebuffer(
         double_sided: bool,
     }
 
-    let corner_normals = if mesh.smooth_angle_deg.is_some() {
-        Some(mesh.compute_corner_normals_flat())
-    } else {
-        None
-    };
+    struct PreparedPartGeom<'a> {
+        mesh: &'a PolyMesh,
+        tris: Vec<RenderTri>,
+        blend_faces: Vec<blend::BlendFace>,
+        feature_edges: Vec<(usize, usize)>,
+        proj_verts: Vec<[f32; 3]>,
+    }
 
-    let mut tris: Vec<RenderTri> = Vec::with_capacity(mesh.faces.len() * 2);
-    let mut translucent_faces = Vec::new();
-    let mut face_normals: Vec<Vec3> = Vec::with_capacity(mesh.faces.len());
-    let mut edge_runs: Vec<(u64, u32)> = Vec::with_capacity(mesh.faces.len() * 4);
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let n = mesh.face_normal(fi);
-        face_normals.push(n);
-        let material = mesh.materials.get(f.mat_id as usize);
-        let (base_rgb, emissive_rgb, mut alpha, double_sided) =
-            if let Some(mat) = material {
-                let raw_a = mat.color[3].clamp(0.0, 1.0);
-                let trans = mat.transmission.clamp(0.0, 1.0);
-                // Show transmissive glass/water as translucent in the software preview too.
-                let eff_a = if trans > 1e-4 && raw_a >= 0.995 {
-                    (1.0 - 0.72 * trans).clamp(0.12, 0.95)
-                } else {
-                    raw_a
-                };
-                let em_s = mat.emissive_strength.max(0.0);
-                (
-                    [mat.color[0], mat.color[1], mat.color[2]],
-                    [mat.emissive[0] * em_s, mat.emissive[1] * em_s, mat.emissive[2] * em_s],
-                    eff_a,
-                    mat.double_sided,
-                )
-            } else {
-                ([0.66, 0.75, 0.86], [0.0, 0.0, 0.0], 1.0, false)
-            };
-        let has_mat = material.is_some();
-        let has_colors = !f.colors.is_empty() && f.colors.len() == f.verts.len();
-        if has_colors {
-            let inv_n = 1.0 / (f.colors.len() as f32);
-            let avg_a = f.colors.iter().map(|c| c[3].clamp(0.0, 1.0) * inv_n).sum::<f32>();
-            alpha = if has_mat { (alpha * avg_a).clamp(0.0, 1.0) } else { avg_a };
+    let mut prepared_parts: Vec<PreparedPartGeom<'_>> = Vec::with_capacity(parts.len());
+    for &mesh in parts {
+        if mesh.faces.is_empty() || mesh.verts.is_empty() {
+            continue;
         }
-        // Vertex colours tint the material at each corner (or replace the default colour).
-        let corner_rgb = |ci: usize| {
-            if !has_colors {
-                return base_rgb;
-            }
-            let c = f.colors[ci].map(|v| v.clamp(0.0, 1.0));
-            if has_mat {
-                [base_rgb[0] * c[0], base_rgb[1] * c[1], base_rgb[2] * c[2]]
-            } else {
-                [c[0], c[1], c[2]]
-            }
+        let corner_normals = if mesh.smooth_angle_deg.is_some() {
+            Some(mesh.compute_corner_normals_flat())
+        } else {
+            None
         };
-        let is_trans = alpha < 0.995;
-        let nv_f = f.verts.len();
-        if !is_trans {
-            for i in 0..nv_f {
-                let u = f.verts[i];
-                let v = f.verts[(i + 1) % nv_f];
-                if u != v {
-                    let (lo, hi) = if u < v { (u as u64, v as u64) } else { (v as u64, u as u64) };
-                    edge_runs.push(((lo << 32) | hi, fi as u32));
+
+        let mut tris: Vec<RenderTri> = Vec::with_capacity(mesh.faces.len() * 2);
+        let mut translucent_faces = Vec::new();
+        let mut face_normals: Vec<Vec3> = Vec::with_capacity(mesh.faces.len());
+        let mut edge_runs: Vec<(u64, u32)> = Vec::with_capacity(mesh.faces.len() * 4);
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            let n = mesh.face_normal(fi);
+            face_normals.push(n);
+            let material = mesh.materials.get(f.mat_id as usize);
+            let (base_rgb, emissive_rgb, mut alpha, double_sided) =
+                if let Some(mat) = material {
+                    let raw_a = mat.color[3].clamp(0.0, 1.0);
+                    let trans = mat.transmission.clamp(0.0, 1.0);
+                    // Show transmissive glass/water as translucent in the software preview too.
+                    let eff_a = if trans > 1e-4 && raw_a >= 0.995 {
+                        (1.0 - 0.72 * trans).clamp(0.12, 0.95)
+                    } else {
+                        raw_a
+                    };
+                    let em_s = mat.emissive_strength.max(0.0);
+                    (
+                        [mat.color[0], mat.color[1], mat.color[2]],
+                        [mat.emissive[0] * em_s, mat.emissive[1] * em_s, mat.emissive[2] * em_s],
+                        eff_a,
+                        mat.double_sided,
+                    )
+                } else {
+                    ([0.66, 0.75, 0.86], [0.0, 0.0, 0.0], 1.0, false)
+                };
+            let has_mat = material.is_some();
+            let has_colors = !f.colors.is_empty() && f.colors.len() == f.verts.len();
+            if has_colors {
+                let inv_n = 1.0 / (f.colors.len() as f32);
+                let avg_a = f.colors.iter().map(|c| c[3].clamp(0.0, 1.0) * inv_n).sum::<f32>();
+                alpha = if has_mat { (alpha * avg_a).clamp(0.0, 1.0) } else { avg_a };
+            }
+            // Vertex colours tint the material at each corner (or replace the default colour).
+            let corner_rgb = |ci: usize| {
+                if !has_colors {
+                    return base_rgb;
+                }
+                let c = f.colors[ci].map(|v| v.clamp(0.0, 1.0));
+                if has_mat {
+                    [base_rgb[0] * c[0], base_rgb[1] * c[1], base_rgb[2] * c[2]]
+                } else {
+                    [c[0], c[1], c[2]]
+                }
+            };
+            let is_trans = alpha < 0.995;
+            let nv_f = f.verts.len();
+            if !is_trans {
+                for i in 0..nv_f {
+                    let u = f.verts[i];
+                    let v = f.verts[(i + 1) % nv_f];
+                    if u != v {
+                        let (lo, hi) = if u < v { (u as u64, v as u64) } else { (v as u64, u as u64) };
+                        edge_runs.push(((lo << 32) | hi, fi as u32));
+                    }
+                }
+            }
+            if n.len_sq() <= 1e-18 {
+                continue;
+            }
+            let blend_slot = translucent_faces.len();
+            if is_trans {
+                translucent_faces.push(fi);
+            }
+            // Keep the original corner index for each attribute, even when a vertex is reused.
+            if has_colors || corner_normals.is_some() {
+                let normals = corner_normals.as_ref().map(|(all, offsets)| {
+                    &all[offsets[fi]..offsets[fi + 1]]
+                });
+                for corners in mesh.triangulate_face_corners(fi) {
+                    let [n0, n1, n2] = normals.map_or([n; 3], |cn| corners.map(|i| cn[i]));
+                    let is_smooth = (n0 - n1).len_sq() > 1e-6
+                        || (n0 - n2).len_sq() > 1e-6
+                        || (n0 - n).len_sq() > 1e-6;
+                    tris.push(RenderTri {
+                        verts: corners.map(|i| f.verts[i]),
+                        blend_slot,
+                        face_n: n,
+                        corner_n: [n0, n1, n2],
+                        is_smooth,
+                        base: corners.map(corner_rgb),
+                        emissive: emissive_rgb,
+                        alpha,
+                        double_sided,
+                    });
+                }
+            } else {
+                for tri in mesh.triangulate_face(fi) {
+                    tris.push(RenderTri {
+                        verts: tri,
+                        blend_slot,
+                        face_n: n,
+                        corner_n: [n, n, n],
+                        is_smooth: false,
+                        base: [base_rgb; 3],
+                        emissive: emissive_rgb,
+                        alpha,
+                        double_sided,
+                    });
                 }
             }
         }
-        if n.len_sq() <= 1e-18 {
-            continue;
-        }
-        let blend_slot = translucent_faces.len();
-        if is_trans {
-            translucent_faces.push(fi);
-        }
-        // Keep the original corner index for each attribute, even when a vertex is reused.
-        if has_colors || corner_normals.is_some() {
-            let normals = corner_normals.as_ref().map(|(all, offsets)| {
-                &all[offsets[fi]..offsets[fi + 1]]
-            });
-            for corners in mesh.triangulate_face_corners(fi) {
-                let [n0, n1, n2] = normals.map_or([n; 3], |cn| corners.map(|i| cn[i]));
-                let is_smooth = (n0 - n1).len_sq() > 1e-6
-                    || (n0 - n2).len_sq() > 1e-6
-                    || (n0 - n).len_sq() > 1e-6;
-                tris.push(RenderTri {
-                    verts: corners.map(|i| f.verts[i]),
-                    blend_slot,
-                    face_n: n,
-                    corner_n: [n0, n1, n2],
-                    is_smooth,
-                    base: corners.map(corner_rgb),
-                    emissive: emissive_rgb,
-                    alpha,
-                    double_sided,
-                });
+
+        let blend_faces = blend::prepare(mesh, &face_normals, &translucent_faces);
+
+        // Collect crisp feature edges (respecting each part's smooth_angle_deg)
+        edge_runs.sort_unstable_by_key(|&(k, _)| k);
+        let edge_angle_deg = mesh.smooth_angle_deg.map(|a| a.clamp(22.0, 89.0)).unwrap_or(22.0);
+        let cos_thresh = edge_angle_deg.to_radians().cos();
+        let mut feature_edges: Vec<(usize, usize)> = Vec::new();
+        let mut ei = 0usize;
+        while ei < edge_runs.len() {
+            let key = edge_runs[ei].0;
+            let mut ej = ei + 1;
+            while ej < edge_runs.len() && edge_runs[ej].0 == key {
+                ej += 1;
             }
-        } else {
-            for tri in mesh.triangulate_face(fi) {
-                tris.push(RenderTri {
-                    verts: tri,
-                    blend_slot,
-                    face_n: n,
-                    corner_n: [n, n, n],
-                    is_smooth: false,
-                    base: [base_rgb; 3],
-                    emissive: emissive_rgb,
-                    alpha,
-                    double_sided,
-                });
+            let is_sharp = if ej - ei != 2 {
+                true
+            } else {
+                let n0 = face_normals[edge_runs[ei].1 as usize];
+                let n1 = face_normals[edge_runs[ei + 1].1 as usize];
+                n0.len_sq() > 1e-18 && n1.len_sq() > 1e-18 && n0.dot(n1) < cos_thresh
+            };
+            if is_sharp {
+                feature_edges.push(((key >> 32) as usize, (key & 0xFFFF_FFFF) as usize));
             }
+            ei = ej;
         }
+
+        let proj_verts = vec![[0.0; 3]; mesh.verts.len()];
+        prepared_parts.push(PreparedPartGeom {
+            mesh,
+            tris,
+            blend_faces,
+            feature_edges,
+            proj_verts,
+        });
     }
 
-    let blend_faces = blend::prepare(mesh, &face_normals, &translucent_faces);
-
-    // Collect crisp feature edges (respecting smooth_angle_deg so smooth curved surfaces stay clean)
-    edge_runs.sort_unstable_by_key(|&(k, _)| k);
-    let edge_angle_deg = mesh.smooth_angle_deg.map(|a| a.clamp(22.0, 89.0)).unwrap_or(22.0);
-    let cos_thresh = edge_angle_deg.to_radians().cos();
-    let mut feature_edges: Vec<(usize, usize)> = Vec::new();
-    let mut ei = 0usize;
-    while ei < edge_runs.len() {
-        let key = edge_runs[ei].0;
-        let mut ej = ei + 1;
-        while ej < edge_runs.len() && edge_runs[ej].0 == key {
-            ej += 1;
-        }
-        let is_sharp = if ej - ei != 2 {
-            true
-        } else {
-            let n0 = face_normals[edge_runs[ei].1 as usize];
-            let n1 = face_normals[edge_runs[ei + 1].1 as usize];
-            n0.len_sq() > 1e-18 && n1.len_sq() > 1e-18 && n0.dot(n1) < cos_thresh
-        };
-        if is_sharp {
-            feature_edges.push(((key >> 32) as usize, (key & 0xFFFF_FFFF) as usize));
-        }
-        ei = ej;
-    }
-
-    // Reusable per-view projected vertex buffer (each vertex projected ONCE per view)
-    let mut proj_verts: Vec<[f32; 3]> = vec![[0.0; 3]; mesh.verts.len()];
+    let flat_two_sided_key = matches!(light_rig, LightRig::CameraRelative);
 
     RENDER_POOL.with(|pool| {
         let mut fb = pool.borrow_mut();
-        fb.reset(width, height);
+        fb.reset_with_bg(width, height, bg_top, bg_bottom);
         fb.alpha.clear();
         if options.transparent {
             fb.alpha.resize(width * height, 0);
@@ -1317,15 +1668,28 @@ fn render_framebuffer(
 
         for (label, cam, vp) in views {
             let ssao_vp = if let Some(frame) = frame {
-                for (dst, &p) in proj_verts.iter_mut().zip(&mesh.verts) {
-                    let [x, y, d] = frame.project(p);
-                    *dst = [x as f32, y as f32, frame.buffer_depth(d) as f32];
+                for part in &mut prepared_parts {
+                    for (dst, &p) in part.proj_verts.iter_mut().zip(&part.mesh.verts) {
+                        let [x, y, d] = frame.project(p);
+                        *dst = [x as f32, y as f32, frame.buffer_depth(d) as f32];
+                    }
                 }
                 *vp
             } else {
                 let vpw = (vp.2 - vp.0) as f64;
                 let vph = (vp.3 - vp.1) as f64;
-                let (u_min, u_max, v_min, v_max, d_min, d_max) = project_view_bounds(&mesh.verts, cam);
+                let (mut u_min, mut u_max) = (f64::INFINITY, f64::NEG_INFINITY);
+                let (mut v_min, mut v_max) = (f64::INFINITY, f64::NEG_INFINITY);
+                let (mut d_min, mut d_max) = (f64::INFINITY, f64::NEG_INFINITY);
+                for part in &prepared_parts {
+                    let (pu0, pu1, pv0, pv1, pd0, pd1) = project_view_bounds(&part.mesh.verts, cam);
+                    u_min = u_min.min(pu0);
+                    u_max = u_max.max(pu1);
+                    v_min = v_min.min(pv0);
+                    v_max = v_max.max(pv1);
+                    d_min = d_min.min(pd0);
+                    d_max = d_max.max(pd1);
+                }
                 let u_mid = 0.5 * (u_min + u_max);
                 let v_mid = 0.5 * (v_min + v_max);
                 let u_span = (u_max - u_min).max(1e-4);
@@ -1337,11 +1701,13 @@ fn render_framebuffer(
                 let cx = vp.0 as f64 + 0.5 * vpw;
                 let cy = vp.1 as f64 + 0.5 * label_pad + 0.5 * vph;
 
-                for (dst, &p) in proj_verts.iter_mut().zip(&mesh.verts) {
-                    let sx = cx + (p.dot(cam.right) - u_mid) * scale;
-                    let sy = cy - (p.dot(cam.up) - v_mid) * scale;
-                    let sz = (p.dot(cam.fwd) - d_min) * inv_d_span;
-                    *dst = [sx as f32, sy as f32, sz as f32];
+                for part in &mut prepared_parts {
+                    for (dst, &p) in part.proj_verts.iter_mut().zip(&part.mesh.verts) {
+                        let sx = cx + (p.dot(cam.right) - u_mid) * scale;
+                        let sy = cy - (p.dot(cam.up) - v_mid) * scale;
+                        let sz = (p.dot(cam.fwd) - d_min) * inv_d_span;
+                        *dst = [sx as f32, sy as f32, sz as f32];
+                    }
                 }
 
                 // Tight screen bounds derived directly from projected extents (zero per-triangle overhead!)
@@ -1354,74 +1720,96 @@ fn render_framebuffer(
                     ((cy + half_v).ceil() as i32 + 2).min(vp.3),
                 )
             };
-            let key_dir = (cam.right * 0.45 + cam.up * 0.65 - cam.fwd * 0.62).normalized();
-            let fill_dir = (-cam.right * 0.6 + cam.up * 0.3 - cam.fwd * 0.5).normalized();
+            let (key_dir, fill_dir) = match light_rig {
+                LightRig::CameraRelative => (
+                    (cam.right * 0.45 + cam.up * 0.65 - cam.fwd * 0.62).normalized(),
+                    (-cam.right * 0.6 + cam.up * 0.3 - cam.fwd * 0.5).normalized(),
+                ),
+                LightRig::World { key_dir, fill_dir } => (
+                    normalize_vec3_safe(key_dir).unwrap_or(Vec3::Z),
+                    normalize_vec3_safe(fill_dir).unwrap_or(Vec3::Z),
+                ),
+            };
 
             let paint_frame = |t: &RenderTri| {
                 frame.filter(|f| f.perspective && (t.base[0] != t.base[1] || t.base[1] != t.base[2]))
             };
-            let depths = blend::depths(mesh, &blend_faces, &proj_verts);
-            let mut translucent_indices = Vec::new();
-            for (ti, t) in tris.iter().enumerate() {
-                // Backface cull on outward-wound solids unless double_sided (cam.fwd points into scene)
-                let view_dir = match frame {
-                    Some(f) if f.perspective => (mesh.verts[t.verts[0]] - f.eye).normalized(),
-                    _ => cam.fwd,
-                };
-                let back_facing = t.face_n.dot(view_dir) > 0.05;
-                if back_facing && !t.double_sided {
-                    continue;
-                }
-                if t.alpha < 0.995 {
-                    let group = blend_faces[t.blend_slot].group;
-                    translucent_indices.push((depths[group] as f32, group, ti, back_facing));
-                    continue;
-                }
-                let p0 = proj_verts[t.verts[0]];
-                let p1 = proj_verts[t.verts[1]];
-                let p2 = proj_verts[t.verts[2]];
-                let flip = if back_facing { -1.0 } else { 1.0 };
-                if t.is_smooth {
-                    let shade = |nv: Vec3, base: [f32; 3]| -> [f32; 3] {
-                        let nv = nv * flip;
-                        let ndotk = nv.dot(key_dir).max(0.0);
-                        let ndotf = nv.dot(fill_dir).max(0.0);
-                        let hemi = 0.5 + 0.5 * nv.z;
-                        let lum = (0.24 + 0.16 * hemi + 0.52 * ndotk + 0.18 * ndotf) as f32;
-                        [
-                            ((base[0] * lum + t.emissive[0]) * 255.0).clamp(0.0, 255.0),
-                            ((base[1] * lum + t.emissive[1]) * 255.0).clamp(0.0, 255.0),
-                            ((base[2] * lum + t.emissive[2]) * 255.0).clamp(0.0, 255.0),
-                        ]
+            let mut translucent_indices: Vec<(f32, usize, usize, usize, bool)> = Vec::new();
+            for (part_idx, part) in prepared_parts.iter().enumerate() {
+                let depths = blend::depths(part.mesh, &part.blend_faces, &part.proj_verts);
+                for (ti, t) in part.tris.iter().enumerate() {
+                    // Backface cull on outward-wound solids unless double_sided (cam.fwd points into scene)
+                    let view_dir = match frame {
+                        Some(f) if f.perspective => {
+                            (part.mesh.verts[t.verts[0]] - f.eye).normalized()
+                        }
+                        _ => cam.fwd,
                     };
-                    fb.raster_tri_gouraud(
-                        paint_frame(t),
-                        p0,
-                        p1,
-                        p2,
-                        shade(t.corner_n[0], t.base[0]),
-                        shade(t.corner_n[1], t.base[1]),
-                        shade(t.corner_n[2], t.base[2]),
-                        *vp,
-                    );
-                } else {
-                    let n = t.face_n * flip;
-                    let ndotk = n.dot(key_dir).abs();
-                    let ndotf = n.dot(fill_dir).max(0.0);
-                    let hemi = 0.5 + 0.5 * n.z;
-                    let lum = (0.24 + 0.16 * hemi + 0.52 * ndotk + 0.18 * ndotf) as f32;
-                    let col = |base: [f32; 3]| {
-                        [
-                            ((base[0] * lum + t.emissive[0]) * 255.0).clamp(0.0, 255.0),
-                            ((base[1] * lum + t.emissive[1]) * 255.0).clamp(0.0, 255.0),
-                            ((base[2] * lum + t.emissive[2]) * 255.0).clamp(0.0, 255.0),
-                        ]
-                    };
-                    if t.base[0] == t.base[1] && t.base[1] == t.base[2] {
-                        fb.raster_tri(p0, p1, p2, col(t.base[0]).map(|c| c as u8), *vp);
+                    let back_facing = t.face_n.dot(view_dir) > 0.05;
+                    if back_facing && !t.double_sided {
+                        continue;
+                    }
+                    if t.alpha < 0.995 {
+                        let group = part.blend_faces[t.blend_slot].group;
+                        translucent_indices.push((
+                            depths[group] as f32,
+                            part_idx,
+                            group,
+                            ti,
+                            back_facing,
+                        ));
+                        continue;
+                    }
+                    let p0 = part.proj_verts[t.verts[0]];
+                    let p1 = part.proj_verts[t.verts[1]];
+                    let p2 = part.proj_verts[t.verts[2]];
+                    let flip = if back_facing { -1.0 } else { 1.0 };
+                    if t.is_smooth {
+                        let shade = |nv: Vec3, base: [f32; 3]| -> [f32; 3] {
+                            let nv = nv * flip;
+                            let ndotk = nv.dot(key_dir).max(0.0);
+                            let ndotf = nv.dot(fill_dir).max(0.0);
+                            let hemi = 0.5 + 0.5 * nv.z;
+                            let lum = (0.24 + 0.16 * hemi + 0.52 * ndotk + 0.18 * ndotf) as f32;
+                            [
+                                ((base[0] * lum + t.emissive[0]) * 255.0).clamp(0.0, 255.0),
+                                ((base[1] * lum + t.emissive[1]) * 255.0).clamp(0.0, 255.0),
+                                ((base[2] * lum + t.emissive[2]) * 255.0).clamp(0.0, 255.0),
+                            ]
+                        };
+                        fb.raster_tri_gouraud(
+                            paint_frame(t),
+                            p0,
+                            p1,
+                            p2,
+                            shade(t.corner_n[0], t.base[0]),
+                            shade(t.corner_n[1], t.base[1]),
+                            shade(t.corner_n[2], t.base[2]),
+                            *vp,
+                        );
                     } else {
-                        let [c0, c1, c2] = t.base.map(col);
-                        fb.raster_tri_gouraud(paint_frame(t), p0, p1, p2, c0, c1, c2, *vp);
+                        let n = t.face_n * flip;
+                        let ndotk = if flat_two_sided_key {
+                            n.dot(key_dir).abs()
+                        } else {
+                            n.dot(key_dir).max(0.0)
+                        };
+                        let ndotf = n.dot(fill_dir).max(0.0);
+                        let hemi = 0.5 + 0.5 * n.z;
+                        let lum = (0.24 + 0.16 * hemi + 0.52 * ndotk + 0.18 * ndotf) as f32;
+                        let col = |base: [f32; 3]| {
+                            [
+                                ((base[0] * lum + t.emissive[0]) * 255.0).clamp(0.0, 255.0),
+                                ((base[1] * lum + t.emissive[1]) * 255.0).clamp(0.0, 255.0),
+                                ((base[2] * lum + t.emissive[2]) * 255.0).clamp(0.0, 255.0),
+                            ]
+                        };
+                        if t.base[0] == t.base[1] && t.base[1] == t.base[2] {
+                            fb.raster_tri(p0, p1, p2, col(t.base[0]).map(|c| c as u8), *vp);
+                        } else {
+                            let [c0, c1, c2] = t.base.map(col);
+                            fb.raster_tri_gouraud(paint_frame(t), p0, p1, p2, c0, c1, c2, *vp);
+                        }
                     }
                 }
             }
@@ -1437,11 +1825,28 @@ fn render_framebuffer(
             }
 
             // Crisp dark feature edges on opaque geometry
-            let infinity_depth = frame
-                .filter(|f| f.perspective)
-                .map(|f| f.buffer_depth(f64::INFINITY) as f32);
-            for &(a, b) in &feature_edges {
-                fb.draw_line_z(proj_verts[a], proj_verts[b], [32, 42, 58], infinity_depth, *vp);
+            let edge_bias = match frame {
+                Some(f) if f.perspective => EdgeBias::Perspective {
+                    infinity_depth: f.buffer_depth(f64::INFINITY) as f32,
+                },
+                Some(f) => {
+                    // Scale orthographic edge bias to ~0.75 screen pixel in world depth with no
+                    // artificial normalized floor so very wide depth spans never expose hidden edges.
+                    let px_tol = 0.75 / (f.scale * f.depth_span);
+                    EdgeBias::FixedScale((px_tol / 0.0035).clamp(0.0, 1.0) as f32)
+                }
+                None => EdgeBias::FixedScale(1.0),
+            };
+            for part in &prepared_parts {
+                for &(a, b) in &part.feature_edges {
+                    fb.draw_line_z(
+                        part.proj_verts[a],
+                        part.proj_verts[b],
+                        [32, 42, 58],
+                        edge_bias,
+                        *vp,
+                    );
+                }
             }
 
             // Fast branchless 3x3 depth-discontinuity silhouette & screen-space cavity AO pass
@@ -1451,14 +1856,18 @@ fn render_framebuffer(
             if !translucent_indices.is_empty() {
                 translucent_indices.sort_unstable_by(|a, b| {
                     // Keep each patch together even when several share a depth.
-                    b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2))
+                    b.0.total_cmp(&a.0)
+                        .then_with(|| a.1.cmp(&b.1))
+                        .then_with(|| a.2.cmp(&b.2))
+                        .then_with(|| a.3.cmp(&b.3))
                 });
-                for &(_, _, ti, back_facing) in &translucent_indices {
-                    let t = &tris[ti];
+                for &(_, part_idx, _, ti, back_facing) in &translucent_indices {
+                    let part = &prepared_parts[part_idx];
+                    let t = &part.tris[ti];
                     let flip = if back_facing { -1.0 } else { 1.0 };
-                    let p0 = proj_verts[t.verts[0]];
-                    let p1 = proj_verts[t.verts[1]];
-                    let p2 = proj_verts[t.verts[2]];
+                    let p0 = part.proj_verts[t.verts[0]];
+                    let p1 = part.proj_verts[t.verts[1]];
+                    let p2 = part.proj_verts[t.verts[2]];
                     let shade = |nv: Vec3, base: [f32; 3]| -> [f32; 3] {
                         let nv = nv * flip;
                         let ndotk = nv.dot(key_dir).max(0.0);
@@ -1491,7 +1900,7 @@ fn render_framebuffer(
             }
         }
 
-        Ok(encode_png(&fb))
+        Ok(finish(&fb))
     })
 }
 
@@ -1965,9 +2374,13 @@ impl BitWriter {
 /// Zero-dependency pure-Rust L1-streaming PNG encoder (2-row ring buffer = ~3 KB instead of 786 KB!).
 /// Combines PNG Sub-filter + RFC 1951 Fixed-Huffman LZ77/RLE + incremental Adler-32 in one L1-hot pass.
 fn encode_png(fb: &Framebuffer) -> Vec<u8> {
-    let (w, h) = (fb.w as u32, fb.h as u32);
-    let channels = if fb.alpha.is_empty() { 3 } else { 4 };
-    let row_len = fb.w * channels;
+    encode_png_slices(fb.w, fb.h, &fb.rgb, &fb.alpha)
+}
+
+fn encode_png_slices(fb_w: usize, fb_h: usize, fb_rgb: &[u8], fb_alpha: &[u8]) -> Vec<u8> {
+    let (w, h) = (fb_w as u32, fb_h as u32);
+    let channels = if fb_alpha.is_empty() { 3 } else { 4 };
+    let row_len = fb_w * channels;
     let stride = 1 + row_len;
     let raw_len = (h as usize) * stride;
     let check_stride = stride <= 32768;
@@ -1988,12 +2401,12 @@ fn encode_png(fb: &Framebuffer) -> Vec<u8> {
     for y in 0..(h as usize) {
         // 1. Sub-filter scanline into L1-resident `cur_row`
         cur_row[0] = 1u8;
-        let start = y * fb.w;
-        let rgb = &fb.rgb[start * 3..(start + fb.w) * 3];
+        let start = y * fb_w;
+        let rgb = &fb_rgb[start * 3..(start + fb_w) * 3];
         if channels == 4 {
             let mut left = [0; 4];
             for (x, dst) in cur_row[1..].chunks_exact_mut(4).enumerate() {
-                let a = fb.alpha[start + x];
+                let a = fb_alpha[start + x];
                 let i = 3 * x;
                 let pixel = if a == 0 { [0; 4] } else { [rgb[i], rgb[i + 1], rgb[i + 2], a] };
                 for i in 0..4 {
@@ -2490,4 +2903,291 @@ mod camera_tests {
         assert!(png.len() > 1500, "quad png too small ({} bytes)", png.len());
     }
 
+    #[test]
+    fn camera_rgb_options_support_world_lighting_custom_bg_ssaa_and_clip_line() {
+        let mut cube = make_box(1.0, 1.0, 1.0, 1);
+        cube.rotate_deg(0.0, 0.0, 28.0);
+        let camera = Camera {
+            eye: [0.0, -4.5, 0.4],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            width: 120,
+            height: 80,
+            ortho_height: None,
+            fov_y_degrees: Some(40.0),
+        };
+        let opts = CameraRenderOptions {
+            light_rig: LightRig::World {
+                key_dir: [0.5, -0.6, 0.6],
+                fill_dir: [-0.5, -0.4, 0.3],
+            },
+            bg_top: [12, 24, 36],
+            bg_bottom: [48, 60, 72],
+            depth_range: Some((0.05, 50.0)),
+            ssaa: 2,
+            max_dim: MAX_CAMERA_DIM,
+        };
+        let rgb = render_camera_rgb_with_options(&cube, &camera, &opts).expect("render rgb");
+        assert_eq!(rgb.len(), 120 * 80 * 3);
+        // Top-left background pixel reflects custom bg_top gradient.
+        assert_eq!(&rgb[0..3], &[12, 24, 36]);
+        let png = encode_rgb_png(120, 80, &rgb).expect("encode png");
+        assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        assert_eq!(&png[16..24], &[0, 0, 0, 120, 0, 0, 0, 80]);
+
+        // Huge offscreen segment clipping preserves linear depth interpolation inside viewport
+        // and lands strictly inside column 0..width-1 after rounding.
+        let clipped = clip_line_2d_z([-10000.0, 40.0, 0.2], [10000.0, 40.0, 0.8], (0, 0, 120, 80))
+            .expect("line crosses viewport");
+        assert_eq!(clipped.0[0].round() as i32, 0);
+        assert_eq!(clipped.1[0].round() as i32, 119);
+        assert!((clipped.0[2] - 0.5).abs() < 1e-2);
+    }
+
+    #[test]
+    fn explicit_depth_range_far_clip_and_order_independence() {
+        let mut red = make_box(2.0, 0.5, 2.0, 1);
+        red.materials.push(crate::mesh::Material {
+            name: "red".into(),
+            color: [1.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        for f in &mut red.faces {
+            f.mat_id = 0;
+        }
+        red.translate(Vec3::new(0.0, 6.0, 0.0));
+
+        let mut green = make_box(2.0, 0.5, 2.0, 2);
+        green.materials.push(crate::mesh::Material {
+            name: "green".into(),
+            color: [0.0, 1.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        for f in &mut green.faces {
+            f.mat_id = 0;
+        }
+        green.translate(Vec3::new(0.0, 4.0, 0.0));
+
+        let cam = Camera {
+            eye: [0.0; 3],
+            target: [0.0, 5.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            width: 64,
+            height: 64,
+            ortho_height: None,
+            fov_y_degrees: Some(60.0),
+        };
+        let center_px = |rgb: &[u8]| {
+            let idx = (32 * 64 + 32) * 3;
+            [rgb[idx], rgb[idx + 1], rgb[idx + 2]]
+        };
+
+        // Inside [1, 7], green (d=4) occludes red (d=6) regardless of submission order.
+        let opts_in = CameraRenderOptions { depth_range: Some((1.0, 7.0)), ..Default::default() };
+        let rgb_ab = render_parts_camera_rgb_with_options(&[&red, &green], &cam, &opts_in).unwrap();
+        let rgb_ba = render_parts_camera_rgb_with_options(&[&green, &red], &cam, &opts_in).unwrap();
+        assert_eq!(rgb_ab, rgb_ba);
+        let px = center_px(&rgb_ab);
+        assert!(px[1] > px[0] + 80, "expected green center pixel, got {px:?}");
+
+        // Outside [1, 1.1], both boxes are far-clipped cleanly to background regardless of order.
+        let opts_far = CameraRenderOptions {
+            depth_range: Some((1.0, 1.1)),
+            bg_top: [10, 20, 30],
+            bg_bottom: [10, 20, 30],
+            ..Default::default()
+        };
+        let far_ab = render_parts_camera_rgb_with_options(&[&red, &green], &cam, &opts_far).unwrap();
+        let far_ba = render_parts_camera_rgb_with_options(&[&green, &red], &cam, &opts_far).unwrap();
+        assert_eq!(far_ab, far_ba);
+        assert_eq!(center_px(&far_ab), [10, 20, 30]);
+    }
+
+    #[test]
+    fn multipart_render_isolates_smoothing_and_materials_and_respects_world_key_direction() {
+        let mut sphere = crate::primitives::make_sphere(0.8, 20, 14, 1);
+        sphere.smooth_angle_deg = Some(60.0);
+        let unmat_box = make_box(0.8, 0.8, 0.8, 2);
+
+        let mut offscreen_flat = make_box(0.5, 0.5, 0.5, 3);
+        offscreen_flat.smooth_angle_deg = None;
+        offscreen_flat.materials.push(crate::mesh::Material {
+            name: "accent".into(),
+            color: [0.9, 0.1, 0.1, 1.0],
+            ..Default::default()
+        });
+        for f in &mut offscreen_flat.faces {
+            f.mat_id = 0;
+        }
+        offscreen_flat.translate(Vec3::new(50.0, 0.0, 0.0));
+
+        let cam = Camera {
+            eye: [0.0, -4.0, 0.2],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            width: 96,
+            height: 96,
+            ortho_height: None,
+            fov_y_degrees: Some(45.0),
+        };
+        let opts = CameraRenderOptions {
+            depth_range: Some((1.0, 10.0)),
+            light_rig: LightRig::World {
+                key_dir: [0.0, -1.0, 0.2],
+                fill_dir: [0.0, 0.0, 1.0],
+            },
+            ..Default::default()
+        };
+
+        // Toggling offscreen flat + material-bearing part must change 0 pixels of smooth sphere.
+        let s_only = render_parts_camera_rgb_with_options(&[&sphere], &cam, &opts).unwrap();
+        let s_with = render_parts_camera_rgb_with_options(&[&offscreen_flat, &sphere], &cam, &opts).unwrap();
+        assert_eq!(s_only, s_with, "offscreen flat part altered smooth sphere shading");
+
+        // Same isolation for unmaterialed box's fallback shading.
+        let b_only = render_parts_camera_rgb_with_options(&[&unmat_box], &cam, &opts).unwrap();
+        let b_with = render_parts_camera_rgb_with_options(&[&offscreen_flat, &unmat_box], &cam, &opts).unwrap();
+        assert_eq!(b_only, b_with, "offscreen material-bearing part altered fallback color");
+
+        // Reversing world key light from front (-Y) to back (+Y) must darken front face of flat box.
+        let opts_back = CameraRenderOptions {
+            light_rig: LightRig::World {
+                key_dir: [0.0, 1.0, 0.2],
+                fill_dir: [0.0, 0.0, 1.0],
+            },
+            ..opts
+        };
+        let front_lit = render_camera_rgb_with_options(&unmat_box, &cam, &opts).unwrap();
+        let back_lit = render_camera_rgb_with_options(&unmat_box, &cam, &opts_back).unwrap();
+        let c = (48 * 96 + 48) * 3;
+        assert!(
+            front_lit[c] > back_lit[c] + 30,
+            "world key reversal should darken flat box: front={:?}, back={:?}",
+            &front_lit[c..c + 3],
+            &back_lit[c..c + 3]
+        );
+    }
+
+    #[test]
+    fn orthographic_wide_depth_span_hides_occluded_edges_and_clips_column_zero() {
+        let mut wall = make_box(8.0, 0.2, 5.0, 1);
+        wall.translate(Vec3::new(0.0, 5.0, 0.0));
+        let mut hidden = make_box(2.0, 0.5, 2.0, 2);
+        hidden.translate(Vec3::new(0.0, 7.0, 0.0));
+        let cam = Camera {
+            eye: [0.0; 3],
+            target: [0.0, 5.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            width: 96,
+            height: 64,
+            ortho_height: Some(4.0),
+            fov_y_degrees: None,
+        };
+        let opts = CameraRenderOptions {
+            depth_range: Some((1.0, 10_000.0)),
+            ..Default::default()
+        };
+        let wall_only = render_parts_camera_rgb_with_options(&[&wall], &cam, &opts).unwrap();
+        let wall_and_hidden =
+            render_parts_camera_rgb_with_options(&[&wall, &hidden], &cam, &opts).unwrap();
+        assert_eq!(wall_only, wall_and_hidden, "hidden box bled through opaque wall in ortho");
+
+        // Extreme orthographic depth span (10^7) must still hide occluded background edges.
+        let opts_huge = CameraRenderOptions {
+            depth_range: Some((1.0, 10_000_000.0)),
+            ..Default::default()
+        };
+        let huge_only = render_parts_camera_rgb_with_options(&[&wall], &cam, &opts_huge).unwrap();
+        let huge_both =
+            render_parts_camera_rgb_with_options(&[&wall, &hidden], &cam, &opts_huge).unwrap();
+        assert_eq!(huge_only, huge_both, "hidden box bled through at 10^7 ortho depth span");
+
+        // Top horizontal edge of the wide orthographic box crosses column 0 -> must draw column 0.
+        let mut wide = make_box(20.0, 1.0, 2.0, 3);
+        wide.translate(Vec3::new(0.0, 5.0, 0.0));
+        let wide_rgb = render_camera_rgb_with_options(
+            &wide,
+            &cam,
+            &CameraRenderOptions { depth_range: Some((1.0, 10.0)), ..Default::default() },
+        )
+        .unwrap();
+        // Top silhouette of z=+1 sits at y = 32 - 1 * (64/4) = 16; column 0 should be dark edge/silhouette, not bright fill.
+        let row_edge = (16 * 96) * 3;
+        let row_fill = (32 * 96) * 3;
+        assert!(
+            wide_rgb[row_edge] < wide_rgb[row_fill],
+            "column 0 top edge missing: edge={:?}, fill={:?}",
+            &wide_rgb[row_edge..row_edge + 3],
+            &wide_rgb[row_fill..row_fill + 3]
+        );
+
+        // Alternating transparent preview and RGB render on the same thread leaves no stale alpha state.
+        let trans_png = render_view_png_with_options(
+            &wall,
+            64,
+            "quad",
+            PreviewOptions { transparent: true, hide_labels: true },
+        )
+        .unwrap();
+        assert_eq!(trans_png[25], 6, "expected RGBA PNG");
+        let after_rgb = render_parts_camera_rgb_with_options(&[&wall], &cam, &opts).unwrap();
+        assert_eq!(wall_only, after_rgb);
+    }
+
+    #[test]
+    fn perspective_far_depth_precision_is_order_independent_under_tiny_near_plane() {
+        let mut wall = make_box(20.0, 0.2, 20.0, 1);
+        wall.materials.push(crate::mesh::Material {
+            name: "red".into(),
+            color: [1.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        for f in &mut wall.faces {
+            f.mat_id = 0;
+        }
+        wall.translate(Vec3::new(0.0, 80.0, 0.0));
+
+        let mut behind = make_box(10.0, 0.2, 10.0, 2);
+        behind.materials.push(crate::mesh::Material {
+            name: "green".into(),
+            color: [0.0, 1.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        for f in &mut behind.faces {
+            f.mat_id = 0;
+        }
+        behind.translate(Vec3::new(0.0, 81.0, 0.0));
+
+        let mut floor = make_box(40.0, 200.0, 0.2, 3);
+        floor.translate(Vec3::new(0.0, 50.0, -5.0));
+
+        let cam = Camera {
+            eye: [0.0; 3],
+            target: [0.0, 80.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            width: 128,
+            height: 96,
+            ortho_height: None,
+            fov_y_degrees: Some(45.0),
+        };
+        let opts = CameraRenderOptions {
+            depth_range: Some((0.0001, 105.0)),
+            light_rig: LightRig::World {
+                key_dir: [0.0, -1e250, 0.0],
+                fill_dir: [0.0, 0.0, 1e250],
+            },
+            ..Default::default()
+        };
+        let rgb_wb =
+            render_parts_camera_rgb_with_options(&[&floor, &wall, &behind], &cam, &opts).unwrap();
+        let rgb_bw =
+            render_parts_camera_rgb_with_options(&[&floor, &behind, &wall], &cam, &opts).unwrap();
+        assert_eq!(rgb_wb, rgb_bw, "opaque far occlusion depended on part submission order");
+        let c = (48 * 128 + 64) * 3;
+        assert!(
+            u16::from(rgb_wb[c]) > u16::from(rgb_wb[c + 1]) + 80,
+            "expected red wall at center, got {:?}",
+            &rgb_wb[c..c + 3]
+        );
+    }
 }

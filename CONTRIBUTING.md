@@ -12,7 +12,7 @@ cargo build --release     # native CLI + MCP binaries
 npm run build:wasm && npm test   # WASM bundle + npm smoke tests
 ```
 
-Optional crates (excluded from `default-members`): `cargo build --release -p sculta-server`.
+Optional crates (excluded from `default-members`): `cargo build --release -p sculta-server` (also `sculta-print`, `sculta-cad`, `sculta-animate`).
 
 ## Repo Layout
 

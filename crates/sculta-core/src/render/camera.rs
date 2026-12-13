@@ -2,8 +2,17 @@ use super::{OrthoCam, PolyMesh, Vec3};
 use serde::Deserialize;
 use std::collections::HashMap;
 
+/// Maximum width or height accepted by legacy single-frame `sculta render --camera`.
+pub const LEGACY_MAX_CAMERA_DIM: usize = 2048;
+
+/// Maximum output width or height accepted by animation / explicit-option camera rendering.
+pub const MAX_CAMERA_DIM: usize = 4096;
+
+/// Upper bound on total rasterized pixels (after supersampling) for a single frame buffer.
+pub const MAX_RENDER_PIXELS: usize = 7680 * 4320;
+
 /// One frame of a camera path, in Sculta's right-handed Z-up scene coordinates.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
     pub eye: [f64; 3],
@@ -19,45 +28,91 @@ pub(super) struct Frame {
     pub axes: OrthoCam,
     pub eye: Vec3,
     center: [f64; 2],
-    scale: f64,
+    pub scale: f64,
     pub perspective: bool,
     pub near: f64,
+    pub far: Option<f64>,
     depth_origin: f64,
-    depth_span: f64,
+    pub depth_span: f64,
 }
 
 impl Frame {
     pub fn new(camera: &Camera, mesh: &PolyMesh) -> Result<Self, String> {
-        if !(1..=2048).contains(&camera.width) || !(1..=2048).contains(&camera.height) {
-            return Err("camera width and height must each be in 1..=2048".into());
+        Self::new_for_parts_with_options(camera, &[mesh], None, LEGACY_MAX_CAMERA_DIM)
+    }
+
+    pub fn new_for_parts_with_options(
+        camera: &Camera,
+        parts: &[&PolyMesh],
+        depth_range: Option<(f64, f64)>,
+        max_dim: usize,
+    ) -> Result<Self, String> {
+        if !(1..=max_dim).contains(&camera.width) || !(1..=max_dim).contains(&camera.height) {
+            return Err(format!("camera width and height must each be in 1..={max_dim}"));
+        }
+        let pixels = camera
+            .width
+            .checked_mul(camera.height)
+            .ok_or_else(|| "camera pixel dimensions overflow".to_string())?;
+        if pixels > MAX_RENDER_PIXELS {
+            return Err(format!(
+                "render frame {}x{} ({pixels} px) exceeds maximum pixel budget ({MAX_RENDER_PIXELS} px)",
+                camera.width, camera.height
+            ));
         }
         let eye = Vec3::from_array(camera.eye);
         let direction = Vec3::from_array(camera.target) - eye;
         let axes = OrthoCam::from_dir(direction, Vec3::from_array(camera.up).normalized());
-        if axes.right.len_sq() < 0.99 || !direction.len().is_finite() {
+        if !eye.is_finite() || axes.right.len_sq() < 0.99 || !direction.len().is_finite() {
             return Err("eye, target and up must define a finite camera frame".into());
         }
         let height = camera.height as f64;
         let (scale, perspective) = match (camera.ortho_height, camera.fov_y_degrees) {
             (Some(h), None) if h.is_finite() && h > 0.0 => (height / h, false),
-            (None, Some(a)) if a > 0.0 && a < 180.0 => {
+            (None, Some(a)) if a.is_finite() && a > 0.0 && a < 180.0 => {
                 (height * 0.5 / (a.to_radians() * 0.5).tan(), true)
             }
             _ => {
                 return Err("supply one positive ortho_height or fov_y_degrees in (0, 180)".into())
             }
         };
-        let near = direction.len() * 1e-4;
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for &p in &mesh.verts {
-            let d = (p - eye).dot(axes.fwd).max(near);
-            lo = lo.min(d);
-            hi = hi.max(d);
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err("camera projection parameters produce a non-finite scale".into());
         }
+        let (near, far_clip, mut lo, mut hi) = if let Some((near, far)) = depth_range {
+            if !near.is_finite() || !far.is_finite() || near <= 0.0 || far <= near {
+                return Err(format!(
+                    "depth_range must satisfy 0 < near < far with finite values (got [{near}, {far}])"
+                ));
+            }
+            (near, Some(far), near, far)
+        } else {
+            let near = (direction.len() * 1e-4).max(1e-9);
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for mesh in parts {
+                for &p in &mesh.verts {
+                    let d = (p - eye).dot(axes.fwd).max(near);
+                    lo = lo.min(d);
+                    hi = hi.max(d);
+                }
+            }
+            if !lo.is_finite() || !hi.is_finite() {
+                lo = near;
+                hi = near + 1.0;
+            }
+            (near, None, lo, hi)
+        };
         if perspective {
             // Negative reciprocal eye distance interpolates linearly on screen.
             lo = -1.0 / lo;
             hi = -1.0 / hi;
+        }
+        if !lo.is_finite() || !hi.is_finite() {
+            return Err("camera depth bounds overflow floating-point range".into());
+        }
+        let raw_span = hi - lo;
+        if !raw_span.is_finite() || (far_clip.is_some() && raw_span <= 0.0) {
+            return Err("depth_range collapses in floating-point depth precision".into());
         }
         Ok(Self {
             axes,
@@ -66,12 +121,13 @@ impl Frame {
             scale,
             perspective,
             near,
+            far: far_clip,
             // Put the far plane at zero in perspective. When a face crosses the
             // near plane, visible depths otherwise cluster near 1 and rounding
             // can swallow small steps across a scanline. Depth differences
             // and the less-than comparison keep the same scale and direction.
             depth_origin: if perspective { hi } else { lo },
-            depth_span: (hi - lo).max(1e-12),
+            depth_span: raw_span.max(1e-12),
         })
     }
 
@@ -87,7 +143,12 @@ impl Frame {
     }
 
     pub fn buffer_depth(&self, d: f64) -> f64 {
-        let z = if self.perspective { -1.0 / d } else { d };
+        if !d.is_finite() {
+            let z = if self.perspective { 0.0 } else { d };
+            return (z - self.depth_origin) / self.depth_span;
+        }
+        let clamped_d = if self.perspective { d.max(self.near) } else { d };
+        let z = if self.perspective { -1.0 / clamped_d } else { clamped_d };
         (z - self.depth_origin) / self.depth_span
     }
 
@@ -106,10 +167,14 @@ impl Frame {
         ]
     }
 
-    // Clip against the near plane. Keep shared intersections
-    // indexed so the feature-edge pass does not outline triangle boundaries.
+    // Clip against the near plane (and optional far plane when an explicit depth_range is active).
+    // Keep shared intersections indexed so the feature-edge pass does not outline triangle boundaries.
     pub fn clip(&self, mesh: &PolyMesh) -> Option<PolyMesh> {
-        if mesh.verts.iter().all(|&p| self.distance(p) >= self.near) {
+        let all_inside = mesh.verts.iter().all(|&p| {
+            let d = self.distance(p);
+            d >= self.near && self.far.is_none_or(|far| d <= far)
+        });
+        if all_inside {
             return None;
         }
         let mut out = PolyMesh::new();
@@ -117,54 +182,87 @@ impl Frame {
         out.smooth_angle_deg = mesh.smooth_angle_deg;
         out.weighted_normals = mesh.weighted_normals;
         out.verts = mesh.verts.clone();
-        let mut intersections = HashMap::new();
+        let mut near_intersections: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut far_intersections: HashMap<(usize, usize), usize> = HashMap::new();
         for (i, face) in mesh.faces.iter().enumerate() {
-            if face
-                .verts
-                .iter()
-                .all(|&v| self.distance(mesh.verts[v]) >= self.near)
-            {
+            let face_inside = face.verts.iter().all(|&v| {
+                let d = self.distance(mesh.verts[v]);
+                d >= self.near && self.far.is_none_or(|far| d <= far)
+            });
+            if face_inside {
                 out.faces.push(face.clone());
                 continue;
             }
             // Intersections share positions, but each face owns its corner colours.
             let has_colors = face.colors.len() == face.verts.len();
             for tri in mesh.triangulate_face_corners(i) {
-                let mut colors = Vec::new();
-                let mut clipped = smallvec::SmallVec::<[usize; 4]>::new();
-                for (u, v) in tri.into_iter().zip([tri[1], tri[2], tri[0]]) {
-                    let (a, b) = (face.verts[u], face.verts[v]);
-                    let (p, q) = (mesh.verts[a], mesh.verts[b]);
-                    let (da, db) = (self.distance(p), self.distance(q));
-                    if da >= self.near {
-                        clipped.push(a);
-                        if has_colors {
-                            colors.push(face.colors[u]);
-                        }
-                    }
-                    if (da < self.near && db > self.near) || (da > self.near && db < self.near) {
-                        let t = (self.near - da) / (db - da);
-                        let k = crate::mesh::edge_key(a, b);
-                        clipped.push(
-                            *intersections
-                                .entry(k)
-                                .or_insert_with(|| out.add_vert(p + (q - p) * t)),
-                        );
-                        if has_colors {
-                            let (x, y) = (face.colors[u], face.colors[v]);
-                            colors.push(std::array::from_fn(|j| x[j] + (y[j] - x[j]) * t as f32));
-                        }
+                let mut poly: smallvec::SmallVec<[(usize, Option<[f32; 4]>); 6]> =
+                    smallvec::SmallVec::new();
+                for u in tri {
+                    poly.push((face.verts[u], has_colors.then(|| face.colors[u])));
+                }
+                poly = self.clip_poly_plane(&mut out, &poly, self.near, true, &mut near_intersections);
+                if poly.len() < 3 {
+                    continue;
+                }
+                if let Some(far) = self.far {
+                    poly = self.clip_poly_plane(&mut out, &poly, far, false, &mut far_intersections);
+                    if poly.len() < 3 {
+                        continue;
                     }
                 }
-                if clipped.len() >= 3 {
-                    let index = out.add_face(clipped, face.op_id, None);
-                    out.faces[index].mat_id = face.mat_id;
-                    out.faces[index].colors = colors;
-                }
+                let clipped: smallvec::SmallVec<[usize; 4]> = poly.iter().map(|&(v, _)| v).collect();
+                let colors: Vec<[f32; 4]> = if has_colors {
+                    poly.iter().filter_map(|&(_, c)| c).collect()
+                } else {
+                    Vec::new()
+                };
+                let index = out.add_face(clipped, face.op_id, None);
+                out.faces[index].mat_id = face.mat_id;
+                out.faces[index].colors = colors;
             }
         }
         out.compact_unused_verts();
         Some(out)
+    }
+
+    fn clip_poly_plane(
+        &self,
+        out: &mut PolyMesh,
+        poly: &[(usize, Option<[f32; 4]>)],
+        plane_d: f64,
+        keep_greater: bool,
+        intersections: &mut HashMap<(usize, usize), usize>,
+    ) -> smallvec::SmallVec<[(usize, Option<[f32; 4]>); 6]> {
+        let mut next = smallvec::SmallVec::new();
+        let n = poly.len();
+        for idx in 0..n {
+            let (a, ca) = poly[idx];
+            let (b, cb) = poly[(idx + 1) % n];
+            let p = out.verts[a];
+            let q = out.verts[b];
+            let da = self.distance(p);
+            let db = self.distance(q);
+            let inside_a = if keep_greater { da >= plane_d } else { da <= plane_d };
+            if inside_a {
+                next.push((a, ca));
+            }
+            if (da < plane_d && db > plane_d) || (da > plane_d && db < plane_d) {
+                let t = (plane_d - da) / (db - da);
+                let k = crate::mesh::edge_key(a, b);
+                let v = *intersections
+                    .entry(k)
+                    .or_insert_with(|| out.add_vert(p + (q - p) * t));
+                let col = match (ca, cb) {
+                    (Some(x), Some(y)) => {
+                        Some(std::array::from_fn(|j| x[j] + (y[j] - x[j]) * t as f32))
+                    }
+                    _ => None,
+                };
+                next.push((v, col));
+            }
+        }
+        next
     }
 }
 
@@ -210,5 +308,38 @@ mod tests {
         );
         assert_eq!(tri.colors, [green; 3]);
         assert_eq!((tri.op_id, tri.mat_id), (4, 1));
+    }
+
+    #[test]
+    fn explicit_depth_range_clips_far_plane_with_colors_and_rejects_extreme_derived_values() {
+        let mut mesh = PolyMesh::new();
+        let a = mesh.add_vert(Vec3::new(-1.0, 2.0, 0.0));
+        let b = mesh.add_vert(Vec3::new(1.0, 2.0, 0.0));
+        let c = mesh.add_vert(Vec3::new(0.0, 6.0, 1.0));
+        let fi = mesh.add_face(vec![a, b, c], 7, None);
+        mesh.faces[fi].colors = vec![[1.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]];
+
+        let cam = Camera {
+            eye: [0.0; 3],
+            target: [0.0, 5.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            width: 64,
+            height: 64,
+            ortho_height: None,
+            fov_y_degrees: Some(60.0),
+        };
+        let frame = Frame::new_for_parts_with_options(&cam, &[&mesh], Some((1.0, 4.0)), MAX_CAMERA_DIM)
+            .expect("valid frame");
+        let clipped = frame.clip(&mesh).expect("far plane clips triangle");
+        assert_eq!(clipped.faces.len(), 1);
+        assert_eq!(clipped.faces[0].verts.len(), 4);
+        assert!(clipped.verts.iter().all(|&p| p.y <= 4.0 + 1e-9));
+        // Midpoint along y=2..6 sits at y=4 -> interpolated color [0.5, 0, 0.5, 1].
+        assert_eq!(clipped.faces[0].colors[2], [0.5, 0.0, 0.5, 1.0]);
+
+        let mut tiny_fov = cam.clone();
+        tiny_fov.fov_y_degrees = Some(1e-310);
+        assert!(Frame::new_for_parts_with_options(&tiny_fov, &[&mesh], None, MAX_CAMERA_DIM).is_err());
+        assert!(Frame::new_for_parts_with_options(&cam, &[&mesh], Some((1e-310, 10.0)), MAX_CAMERA_DIM).is_err());
     }
 }

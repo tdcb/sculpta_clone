@@ -1091,6 +1091,16 @@ impl Scene {
         self.parts.keys().cloned().collect()
     }
 
+    /// Iterate all named scene parts and their shared meshes in deterministic name order.
+    pub fn parts_iter(&self) -> impl Iterator<Item = (&str, &Arc<PolyMesh>)> {
+        self.parts.iter().map(|(k, v)| (k.as_str(), &v.mesh))
+    }
+
+    /// Iterate all scene instances in deterministic prototype-name order.
+    pub fn instances_iter(&self) -> impl Iterator<Item = &SceneInstance> {
+        self.instances.values().flat_map(|list| list.iter())
+    }
+
     fn part_list_str(&self) -> String {
         if self.parts.is_empty() {
             "none".into()

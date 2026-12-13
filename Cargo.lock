@@ -33,6 +33,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sculta-animate"
+version = "0.1.0"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "sculta-cad"
 version = "0.1.0"
 dependencies = [
