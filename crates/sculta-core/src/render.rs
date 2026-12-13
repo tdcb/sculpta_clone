@@ -15,6 +15,7 @@ use std::path::Path;
 
 mod blend;
 mod camera;
+mod occlusion;
 pub use camera::Camera;
 use camera::Frame;
 
@@ -695,31 +696,43 @@ impl Framebuffer {
         p0: [f32; 3],
         p1: [f32; 3],
         color: [u8; 3],
-        infinity_depth: Option<f32>,
+        visibility: Option<(&mut occlusion::Outlines, usize, usize)>,
         vp: (i32, i32, i32, i32),
     ) {
-        let dx = p1[0] - p0[0];
-        let dy = p1[1] - p0[1];
-        let steps = dx.abs().max(dy.abs()).ceil() as i32;
+        let mut start = p0;
+        let mut dx = p1[0] - p0[0];
+        let mut dy = p1[1] - p0[1];
+        let mut steps = dx.abs().max(dy.abs()).ceil() as i32;
         let max_steps = (self.w.max(self.h) * 2).max(2048) as i32;
-        if steps <= 0 || steps > max_steps {
-            return;
-        }
+        let hidden = if let Some((lines, i, j)) = visibility {
+            let Some((p, q)) = lines.segment(i, j, steps > max_steps) else { return };
+            if steps > max_steps {
+                start = [p.x as f32, p.y as f32, 0.];
+                dx = q.x as f32 - start[0];
+                dy = q.y as f32 - start[1];
+                steps = dx.abs().max(dy.abs()).ceil() as i32;
+            }
+            if steps <= 0 || steps > max_steps { return; }
+            Some(lines.mask(p, q, steps))
+        } else {
+            if steps <= 0 || steps > max_steps { return; }
+            None
+        };
         let inv = 1.0 / (steps as f32);
         for s in 0..=steps {
             let t = s as f32 * inv;
-            let x = (p0[0] + dx * t).round() as i32;
-            let y = (p0[1] + dy * t).round() as i32;
+            let x = (start[0] + dx * t).round() as i32;
+            let y = (start[1] + dy * t).round() as i32;
             if x < vp.0 || x >= vp.2 || y < vp.1 || y >= vp.3 {
                 continue;
             }
             let z = p0[2] + (p1[2] - p0[2]) * t;
             let pi = y as usize * self.w + x as usize;
-            // In perspective, z(infinity) - z is proportional to 1 / eye distance.
-            // Cap the combined bias at 0.35% of that range so that a near object
-            // cannot expose distant edges. Keep the original rounding at full bias.
-            let scale = infinity_depth.map_or(1.0, |limit| (limit - z).clamp(0.0, 1.0));
-            if z - 0.0025 * scale <= self.zbuf[pi] + 0.001 * scale {
+            let visible = match hidden {
+                Some(mask) => !mask[s as usize],
+                None => z - 0.0025 <= self.zbuf[pi] + 0.001,
+            };
+            if visible {
                 let ci = pi * 3;
                 if !self.alpha.is_empty() && self.alpha[pi] < 255 {
                     blend_pixel(
@@ -844,6 +857,83 @@ mod look_at_camera_tests {
         };
         assert!(with_box(7.) == control, "a fully hidden box changed the wall");
         assert!(with_box(5.2) != control, "a flush box lost its outline");
+    }
+
+    // The centre ray hits the module's left edge. A 4 mm slit admits the ray
+    // but both neighbouring pixel centres hit the sheet at this resolution.
+    fn sheet_column(gap: f64, front: Option<f64>, ortho: bool, height: f64) -> Vec<u8> {
+        let c = Camera {
+            eye: [0.; 3], target: [0., 100., 0.], width: 640, height: 360,
+            ortho_height: ortho.then_some(3.78),
+            fov_y_degrees: (!ortho).then_some(42.), ..camera()
+        };
+        let mut scene = PolyMesh::new();
+        let mut add = |w, d, h, x, y| {
+            let mut part = make_box(w, d, h, 0);
+            part.translate(Vec3::new(x, y, 0.));
+            scene.append_mesh(&part);
+        };
+        add(0.4, 0.4, 0.4, 30., 0.); // off screen, crossing the near plane
+        add(8., 0.1, 5., 0., 6.);
+        if gap == 0. {
+            add(8., 0.001, 5., 0., 4.9005);
+        } else {
+            for side in [-1., 1.] {
+                add(4. - gap / 2., 0.001, 5., side * (2. + gap / 4.), 4.9005);
+            }
+        }
+        if let Some(y) = front {
+            add(0.6, 0.08, height, 0.3, y + 0.04);
+        }
+        render_camera_png_bytes(&scene, &c).expect("render the sheet");
+        RENDER_POOL.with(|pool| {
+            let fb = pool.borrow();
+            (120..240).map(|y| fb.rgb[3 * (y * fb.w + 320)]).collect()
+        })
+    }
+
+    #[test]
+    fn camera_sheet_hides_a_nearby_edge_but_keeps_a_flush_seam() {
+        for ortho in [false, true] {
+            let wall = sheet_column(0., None, ortho, 1.4);
+            assert!(sheet_column(0., Some(4.911), ortho, 1.4) == wall, "edge behind a 1 mm sheet, ortho={ortho}");
+            assert!(sheet_column(0., Some(4.9), ortho, 1.4) != wall, "missing flush seam, ortho={ortho}");
+        }
+    }
+
+    #[test]
+    fn perspective_sheet_keeps_an_edge_visible_through_a_subpixel_slit() {
+        let wall = sheet_column(0.004, None, false, 1.4);
+        let edge = sheet_column(0.004, Some(4.921), false, 1.4);
+        let dark = edge.iter().zip(&wall).filter(|(a, b)| a < b).count();
+        assert!(dark >= 110, "only {dark} of 120 rows show the exposed edge");
+    }
+
+    #[test]
+    fn camera_sheet_has_no_pinholes_on_the_shared_diagonal() {
+        // The middle sample of the vertical edge falls on the internal
+        // diagonal. The two triangles must agree on who covers it.
+        let c = Camera {
+            eye: [0.; 3], target: [0., 4.9, 0.], width: 640, height: 360,
+            ortho_height: None, fov_y_degrees: Some(42.), ..camera()
+        };
+        let mut sheet = make_box(6., 0.001, 4., 0);
+        sheet.translate(Vec3::new(0., 4.9005, 0.));
+        let mut block = make_box(0.65, 0.08, 1.42, 0);
+        block.translate(Vec3::new(0.325, 4.951, 0.));
+        let bare = render_camera_png_bytes(&sheet, &c).expect("bare panel");
+        sheet.append_mesh(&block);
+        let loaded = render_camera_png_bytes(&sheet, &c).expect("panel with a hidden block");
+        assert!(bare == loaded, "hole between adjacent triangles");
+    }
+
+    #[test]
+    fn camera_sheet_keeps_long_seams_that_cross_the_view() {
+        // Both endpoints are off screen. Extending the seam beyond 2048
+        // projected pixels must not change its visible central section.
+        let full = sheet_column(0., Some(4.9), false, 21.);
+        let longer = sheet_column(0., Some(4.9), false, 22.);
+        assert_eq!(full, longer);
     }
 
     fn camera() -> Camera {
@@ -1316,10 +1406,15 @@ fn render_framebuffer(
         }
 
         for (label, cam, vp) in views {
+            let mut outlines = frame.filter(|_| !feature_edges.is_empty())
+                .map(|_| occlusion::Outlines::new(mesh.verts.len(), width, height));
             let ssao_vp = if let Some(frame) = frame {
                 for (dst, &p) in proj_verts.iter_mut().zip(&mesh.verts) {
                     let [x, y, d] = frame.project(p);
                     *dst = [x as f32, y as f32, frame.buffer_depth(d) as f32];
+                    if let Some(lines) = &mut outlines {
+                        lines.project(x, y, if frame.perspective { d.recip() } else { -d });
+                    }
                 }
                 *vp
             } else {
@@ -1376,6 +1471,9 @@ fn render_framebuffer(
                     let group = blend_faces[t.blend_slot].group;
                     translucent_indices.push((depths[group] as f32, group, ti, back_facing));
                     continue;
+                }
+                if let Some(lines) = &mut outlines {
+                    lines.add(t.verts.map(|v| v as u32));
                 }
                 let p0 = proj_verts[t.verts[0]];
                 let p1 = proj_verts[t.verts[1]];
@@ -1437,11 +1535,12 @@ fn render_framebuffer(
             }
 
             // Crisp dark feature edges on opaque geometry
-            let infinity_depth = frame
-                .filter(|f| f.perspective)
-                .map(|f| f.buffer_depth(f64::INFINITY) as f32);
+            if let Some(lines) = &mut outlines {
+                lines.build();
+            }
             for &(a, b) in &feature_edges {
-                fb.draw_line_z(proj_verts[a], proj_verts[b], [32, 42, 58], infinity_depth, *vp);
+                let visibility = outlines.as_mut().map(|lines| (lines, a, b));
+                fb.draw_line_z(proj_verts[a], proj_verts[b], [32, 42, 58], visibility, *vp);
             }
 
             // Fast branchless 3x3 depth-discontinuity silhouette & screen-space cavity AO pass
