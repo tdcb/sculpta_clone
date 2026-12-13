@@ -80,6 +80,12 @@ Sculta is designed for drop-in agent use via **MCP**, **CLI**, **Agent Skills**,
 - **Export an assembly:** [Keep two named parts in one GLB with the CLI or MCP](AGENTS.md#export-two-named-parts-in-one-glb).
 - **Constrained-decoding grammar:** [`grammar/sculta_pipe.gbnf`](grammar/sculta_pipe.gbnf) (`sculta spec --gbnf`)
 
+
+**Community skill — Forma Mechanical**
+https://github.com/Drzet/forma_mechanical
+An extended agent skill for precision mechanical modelling and 3D printing, developed through source-code analysis, executable regression tests and practical experiments with locally hosted LLMs. 
+Includes detailed operation references, parametric construction recipes, Boolean failure recovery, mesh verification and reusable Python utilities. Validated against Forma v0.4.5.
+
 ### Cross-engine goal planner
 
 Use a single Sculta producer for a CAD export, or pass its mesh directly to a renderer. Conditioning and animation are available when a goal calls for them. The goal planner works backward from the requested outputs, selects producers and reuses shared prerequisites. Rigid assembly is one available recipe. [Goal planner guide](https://github.com/wrong-nebula/sculta/blob/main/examples/goal-planner/README.md)
