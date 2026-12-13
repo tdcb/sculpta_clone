@@ -370,6 +370,36 @@ fn micro_scale_nested_boxes_and_self_intersections_detected() {
     );
 }
 
+/// `n` dense spheres (radius 1, 96 x 48 segments) in a row, 3 apart: disjoint shells,
+/// as `sphere(1, segs=96, rings=48) | array(n, (3, 0, 0))` builds them.
+fn sphere_row(n: usize) -> PolyMesh {
+    let ball = make_sphere(1.0, 96, 48, 0);
+    let mut row = PolyMesh::default();
+    for i in 0..n {
+        let mut b = ball.clone();
+        b.translate(Vec3::new(3.0 * i as f64, 0.0, 0.0));
+        append_mesh(&mut row, &b);
+    }
+    row
+}
+
+#[test]
+fn shells_with_disjoint_bounding_boxes_are_cleared_without_running_out_of_budget() {
+    // 240 spheres, about 1.1M triangles: every triangle pass runs out of its visit budget on
+    // its own, although no two shell bounding boxes touch.
+    let t0 = Instant::now();
+    let r = check_overlapping_components(&sphere_row(240));
+    eprintln!("240 disjoint spheres: {r:?} in {:.2}s", t0.elapsed().as_secs_f64());
+    assert_eq!(r, OverlapCheck::Clear, "disjoint shells must be cleared, not left unverified");
+
+    // Bounding boxes that touch still get the exact check: a sphere moved onto its neighbour.
+    let mut row = sphere_row(40);
+    let mut extra = make_sphere(1.0, 96, 48, 0);
+    extra.translate(Vec3::new(1.5, 0.0, 0.0));
+    append_mesh(&mut row, &extra);
+    assert_eq!(check_overlapping_components(&row), OverlapCheck::Overlap);
+}
+
 // =============================================================================
 // (f) Under-fuzzed modeling operations soundness
 // =============================================================================

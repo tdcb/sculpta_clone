@@ -6576,6 +6576,7 @@ pub fn check_overlapping_components(mesh: &PolyMesh) -> OverlapCheck {
     //    Computing per component in local normalized coordinates prevents micro-scale underflow,
     //    macro-scale overflow, and distant-origin precision loss.
     let mut comp_vols: Vec<f64> = Vec::with_capacity(nc);
+    let mut comp_bbs: Vec<Aabb> = Vec::with_capacity(nc);
     let mut global_bb = Aabb::empty();
     for c_faces in &comp_faces {
         let mut comp_bb = Aabb::empty();
@@ -6586,6 +6587,7 @@ pub fn check_overlapping_components(mesh: &PolyMesh) -> OverlapCheck {
                 global_bb.include(p);
             }
         }
+        comp_bbs.push(comp_bb);
         if !comp_bb.is_valid() {
             comp_vols.push(0.0);
             continue;
@@ -6620,6 +6622,31 @@ pub fn check_overlapping_components(mesh: &PolyMesh) -> OverlapCheck {
         return OverlapCheck::Clear;
     }
 
+    // A shell whose bounding box touches no other shell's box can neither cross nor contain
+    // another, so only shells with a touching box go into the triangle passes. Disjoint copies
+    // (`array`, `at=`) are then cleared without spending the visit budget on their triangles.
+    let extent = global_bb.size().x.max(global_bb.size().y).max(global_bb.size().z);
+    let near = shells_with_touching_boxes(&comp_bbs, 1e-5 * extent);
+    if near.iter().filter(|&&n| n).count() < 2 {
+        return OverlapCheck::Clear;
+    }
+    let (comp_faces, comp_vols, global_bb) = if near.iter().all(|&n| n) {
+        (comp_faces, comp_vols, global_bb)
+    } else {
+        let mut faces = Vec::new();
+        let mut vols = Vec::new();
+        let mut bb = Aabb::empty();
+        for (c, c_faces) in comp_faces.into_iter().enumerate() {
+            if near[c] {
+                bb.include(comp_bbs[c].min);
+                bb.include(comp_bbs[c].max);
+                faces.push(c_faces);
+                vols.push(comp_vols[c]);
+            }
+        }
+        (faces, vols, bb)
+    };
+
     // 3. One BVH over every triangle (tagged with its shell id) instead of a shell-pair loop:
     //    O(T log T + candidate pairs). A first pass runs in world axes; if thin diagonal shells
     //    make the axis-aligned boxes useless, retry in the dominant edge frame, then deterministic
@@ -6640,6 +6667,59 @@ pub fn check_overlapping_components(mesh: &PolyMesh) -> OverlapCheck {
         Some(r) => r,
         None => OverlapCheck::Unverified,
     }
+}
+
+/// For each shell, whether its bounding box touches (within `tol`) the box of another shell.
+/// Sort and sweep along the longest axis; a shell with an invalid box counts as touching.
+fn shells_with_touching_boxes(bbs: &[Aabb], tol: f64) -> Vec<bool> {
+    const INDEX_BITS: u32 = 24;
+    if bbs.len() >= 1 << INDEX_BITS {
+        return vec![true; bbs.len()];
+    }
+    let mut near: Vec<bool> = bbs.iter().map(|b| !b.is_valid()).collect();
+    let mut span = Aabb::empty();
+    for b in bbs.iter().filter(|b| b.is_valid()) {
+        span.include(b.min);
+        span.include(b.max);
+    }
+    let size = span.size();
+    let axis = |v: Vec3| {
+        if size.x >= size.y && size.x >= size.z {
+            v.x
+        } else if size.y >= size.z {
+            v.y
+        } else {
+            v.z
+        }
+    };
+    // Order-preserving bits of the coordinate with the low bits traded for the shell index, so a
+    // plain integer sort orders the shells; the sweep stops on keys, which never stops too early.
+    let key = |x: f64| {
+        let bits = x.to_bits();
+        let ordered = if bits >> 63 == 1 { !bits } else { bits | 1 << 63 };
+        ordered >> INDEX_BITS
+    };
+    let mut order: Vec<u64> = (0..bbs.len())
+        .filter(|&i| bbs[i].is_valid())
+        .map(|i| key(axis(bbs[i].min)) << INDEX_BITS | i as u64)
+        .collect();
+    order.sort_unstable();
+    let index = |packed: u64| (packed & ((1 << INDEX_BITS) - 1)) as usize;
+    for (k, &packed) in order.iter().enumerate() {
+        let a = index(packed);
+        let reach = key(axis(bbs[a].max) + tol);
+        for &other in &order[k + 1..] {
+            if other >> INDEX_BITS > reach {
+                break;
+            }
+            let b = index(other);
+            if bbs[a].overlaps(&bbs[b], tol) {
+                near[a] = true;
+                near[b] = true;
+            }
+        }
+    }
+    near
 }
 
 /// Outcome of the multi-shell overlap check.
