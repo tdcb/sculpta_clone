@@ -26,7 +26,7 @@ export default test<Action, undefined, { script: typeof script }>({
   hosts: { script },
   maxSteps: 1,
   choices: () => (["call", "pipe"] as const).flatMap(op =>
-    ["camera", "light", "sun", "area_light", "bevell"].map(name => choice<Action>({ op, name }))),
+    ["lamp", "sun", "area_light", "bevell"].map(name => choice<Action>({ op, name }))),
   act(w, a) { w.hosts.script.send(a); },
   reply(_w, _event, result) { expect(result, "camera-light-guidance").toEqual("ok"); },
 });

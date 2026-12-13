@@ -120,6 +120,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
     - Two definitions under one name keep that name on export (valid glTF, but Blender renames the second `name.001`). For a colour palette, pass or build a distinct name per colour: `def book(c, n) = box(1,1,1) | mat("book_" + n, color=c)` — `+` joins strings and numbers (`"tile_" + i` → `tile_0`).
     - Colors are display **sRGB** (`0..1`) and automatically converted to linear RGB in glTF `.glb` export (matching Sculta's PNG preview).
     - Use `alpha=0.25` (or `opacity=0.25` / 4-tuple `color=(1,1,1,0.25)`) for translucent steam/smoke/tinted glass (`alphaMode: "BLEND"` in `.glb`), `transmission=0.85, ior=1.33` for refractive water/glass (`KHR_materials_transmission`), and `emissive=(1.0, 0.78, 0.45), emissive_strength=2.0` for glowing lamps/shoji/screens.
+  - `camera(eye=(x,y,z), target=(x,y,z), up=(0,0,1), fov=35, ortho_height=, width=, height=)` — set the shot's glTF camera; `light("point"|"sun"|"spot", at=, dir=, color=, intensity=, range=, inner=, outer=)` — append a `KHR_lights_punctual` light. Both travel into `.glb` exports (single part and `--scene`).
   - `del("name")` — remove a named part from the scene.
   - `section(part, z)` — returns 2D cross-section loop count & area at plane `Z`.
   - `clearance(a, b)` — returns exact minimum 3D distance between parts `a` and `b`.

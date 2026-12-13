@@ -628,6 +628,8 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "clearance" | "section" => 2,
         "features" | "facts" => 1,
         "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" => 1,
+        "camera" => 7,
+        "light" => 3,
         "undo" => 0,
         "box" => 3,
         "cyl" | "cylinder" | "prism" => 4,
@@ -769,6 +771,8 @@ const CALL_NAMES: &[&str] = &[
     "undo",
     "units",
     "unit",
+    "camera",
+    "light",
     "del",
     "remove",
     "group",
@@ -852,10 +856,11 @@ const PIPE_OP_NAMES: &[&str] = &[
 
 /// Render commands can look like typos for unrelated functions such as `sin`.
 const RENDER_SCENE_NAMES: &[&str] = &[
-    "camera", "light", "lamp", "sun", "spot", "point_light", "spot_light", "sun_light", "area_light", "env", "sky", "world",
+    "lamp", "sun", "spot", "point_light", "spot_light", "sun_light", "area_light", "env", "sky", "world",
 ];
-const RENDER_SCENE_HINT: &str = " (frame a preview with the native CLI `sculta render --camera frame.json --out preview.png scene.sculta`. \
-     Add lights in a renderer such as Jolteon)";
+const RENDER_SCENE_HINT: &str = " (frame a preview with the native CLI `sculta render --camera frame.json --out preview.png scene.sculta`, \
+     declare a shot with `camera(eye=(x,y,z), target=(x,y,z))` and `light(\"point\"|\"sun\"|\"spot\", at=, intensity=)`, \
+     or add lights in a renderer such as Jolteon)";
 
 /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
 fn unknown_name_hint(name: &str, known: &[&str]) -> String {
@@ -949,6 +954,14 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
             "name",
         ],
         "units" | "unit" => &["name", "unit"],
+        "camera" => &[
+            "eye", "target", "look_at", "up", "fov", "fov_y", "fov_y_degrees", "ortho",
+            "ortho_height", "width", "height",
+        ],
+        "light" => &[
+            "type", "kind", "at", "position", "pos", "dir", "direction", "color", "intensity",
+            "range", "inner", "outer", "inner_cone_angle", "outer_cone_angle",
+        ],
         "undo" => &[],
         "box" => &["sx", "x", "w", "width", "sy", "y", "d", "depth", "sz", "z", "h", "height", "rot", "rotate", "at", "center", "z0"],
         "cyl" | "cylinder" | "prism" => &["r", "radius", "h", "height", "len", "length", "segs", "segments", "sides", "axis", "rot", "rotate", "at", "center", "z0"],
@@ -2473,6 +2486,145 @@ impl<'a> Parser<'a> {
                 self.vars.clear();
                 for (k, &v) in self.scene.scalars() {
                     self.vars.insert(k.clone(), Val::Num(v));
+                }
+                return Ok(Val::Bool(true));
+            }
+            // A script's shot: `camera(...)` and `light(...)` travel with the scene into GLB export.
+            "camera" | "light" => {
+                let pick = |idx: usize, keys: &[&str]| -> Option<&Val> {
+                    keys.iter()
+                        .find_map(|k| kw.get(*k))
+                        .or_else(|| pos.get(idx))
+                };
+                if name == "camera" {
+                    check_positional_slots(
+                        pos.len(),
+                        &[
+                            "eye",
+                            "target",
+                            "up",
+                            "fov",
+                            "ortho_height",
+                            "width",
+                            "height",
+                        ],
+                        &kw,
+                        &ctx,
+                    )?;
+                    let eye = pick(0, &["eye"])
+                        .ok_or(format!("{ctx}: missing eye=(x, y, z)"))?
+                        .as_vec3(&ctx)?;
+                    let target = pick(1, &["target", "look_at"])
+                        .ok_or(format!("{ctx}: missing target=(x, y, z)"))?
+                        .as_vec3(&ctx)?;
+                    let up = match pick(2, &["up"]) {
+                        Some(v) => v.as_vec3(&ctx)?,
+                        None => Vec3::new(0.0, 0.0, 1.0),
+                    };
+                    let fov = pick(3, &["fov", "fov_y", "fov_y_degrees"])
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?;
+                    let ortho = pick(4, &["ortho", "ortho_height"])
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .filter(|h| *h > 0.0);
+                    let dim = |idx: usize, key: &str| -> Result<Option<usize>, String> {
+                        match pick(idx, &[key]) {
+                            None => Ok(None),
+                            Some(v) => {
+                                let n = v.as_num(&ctx)?;
+                                if n.fract() != 0.0 || n < 1.0 || n > 1_000_000.0 {
+                                    return Err(format!(
+                                        "{ctx}: {key} must be a positive whole pixel count"
+                                    ));
+                                }
+                                Ok(Some(n as usize))
+                            }
+                        }
+                    };
+                    let width = dim(5, "width")?;
+                    let height = dim(6, "height")?;
+                    let (fov, ortho) = match (fov, ortho) {
+                        (None, None) => (Some(35.0), None),
+                        other => other,
+                    };
+                    self.scene
+                        .set_camera(sculta_core::CameraSpec {
+                            eye: [eye.x, eye.y, eye.z],
+                            target: [target.x, target.y, target.z],
+                            up: [up.x, up.y, up.z],
+                            fov_y_degrees: fov,
+                            ortho_height: ortho,
+                            width,
+                            height,
+                        })
+                        .map_err(|e| format!("{ctx}: {e}"))?;
+                } else {
+                    check_positional_slots(pos.len(), &["type", "at", "dir"], &kw, &ctx)?;
+                    let kind = match pick(0, &["type", "kind"])
+                        .ok_or(format!(
+                            "{ctx}: missing light type (\"point\", \"sun\" or \"spot\")"
+                        ))?
+                        .as_str(&ctx)?
+                        .to_lowercase()
+                        .as_str()
+                    {
+                        "point" | "point_light" => sculta_core::LightKind::Point,
+                        "sun" | "directional" | "sun_light" | "direction" => {
+                            sculta_core::LightKind::Directional
+                        }
+                        "spot" | "spot_light" => sculta_core::LightKind::Spot,
+                        other => {
+                            return Err(format!(
+                                "{ctx}: unknown light type '{other}' (use point, sun or spot)"
+                            ))
+                        }
+                    };
+                    let at = match pick(1, &["at", "position", "pos"]) {
+                        Some(v) => v.as_vec3(&ctx)?,
+                        None => Vec3::new(0.0, 0.0, 0.0),
+                    };
+                    let dir = match pick(2, &["dir", "direction"]) {
+                        Some(v) => v.as_vec3(&ctx)?,
+                        None => Vec3::new(0.0, 0.0, -1.0),
+                    };
+                    let color = match kw.get("color") {
+                        Some(v) => v.as_vec3(&ctx)?,
+                        None => Vec3::new(1.0, 1.0, 1.0),
+                    };
+                    let intensity = kw
+                        .get("intensity")
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(1.0);
+                    let range = match kw.get("range").map(|v| v.as_num(&ctx)).transpose()? {
+                        Some(r) if r > 0.0 => Some(r),
+                        Some(r) if r == 0.0 => None,
+                        Some(_) => return Err(format!("{ctx}: range must be positive")),
+                        None => None,
+                    };
+                    let inner = kw
+                        .get("inner")
+                        .or_else(|| kw.get("inner_cone_angle"))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?;
+                    let outer = kw
+                        .get("outer")
+                        .or_else(|| kw.get("outer_cone_angle"))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?;
+                    self.scene
+                        .add_light(sculta_core::LightSpec {
+                            kind,
+                            position: [at.x, at.y, at.z],
+                            direction: [dir.x, dir.y, dir.z],
+                            color: [color.x, color.y, color.z],
+                            intensity,
+                            range,
+                            inner_cone_angle: inner,
+                            outer_cone_angle: outer,
+                        })
+                        .map_err(|e| format!("{ctx}: {e}"))?;
                 }
                 return Ok(Val::Bool(true));
             }

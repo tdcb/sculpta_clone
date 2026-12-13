@@ -17,6 +17,7 @@ use crate::mesh::{Pivot, PolyMesh};
 use crate::ops;
 use crate::primitives;
 use crate::selector::{EdgeSelector, FaceSelector};
+use crate::shot::{add_shot_to_glb, CameraSpec, LightSpec};
 use crate::units::Unit;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -156,6 +157,8 @@ struct SceneSnapshot {
     op_counter: u32,
     unit: Unit,
     export_settings: ExportSettings,
+    camera: Option<CameraSpec>,
+    lights: Vec<LightSpec>,
     /// Monotonic checkpoint save order (0 for undo/tx snapshots; >0 for saved checkpoints).
     saved_seq: u64,
 }
@@ -210,6 +213,10 @@ pub struct Scene {
     pub unit: Unit,
     /// glTF export defaults (pivot, auto-smooth), set by `pivot(...)` / `smooth(...)` statements or CLI flags.
     pub export_settings: ExportSettings,
+    /// The script's camera, written into a GLB as a glTF camera node.
+    pub camera: Option<CameraSpec>,
+    /// The script's punctual lights, written into a GLB as `KHR_lights_punctual`.
+    pub lights: Vec<LightSpec>,
     pub strict_manifold: bool,
     // Conservative scene-wide provenance, restored with undo and checkpoints.
     boolean_approximate: bool,
@@ -259,6 +266,8 @@ impl Scene {
             last_exported_rev: u64::MAX,
             unit: Unit::default(),
             export_settings: ExportSettings::default(),
+            camera: None,
+            lights: Vec::new(),
             strict_manifold: false,
             boolean_approximate: false,
             allow_fs_import: true,
@@ -284,6 +293,56 @@ impl Scene {
             self.unit = unit;
             self.revision += 1;
         }
+    }
+
+    /// Set the script's camera (undoable); a later call replaces it.
+    pub fn set_camera(&mut self, camera: CameraSpec) -> Result<(), String> {
+        camera.validate()?;
+        if self.camera == Some(camera) {
+            return Ok(());
+        }
+        self.push_undo();
+        self.camera = Some(camera);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Remove the script's camera, if one was set.
+    pub fn clear_camera(&mut self) {
+        if self.camera.is_some() {
+            self.push_undo();
+            self.camera = None;
+            self.revision += 1;
+        }
+    }
+
+    /// Attach one punctual light to the script's shot (undoable).
+    pub fn add_light(&mut self, light: LightSpec) -> Result<(), String> {
+        light.validate()?;
+        self.push_undo();
+        self.lights.push(light);
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Remove every punctual light from the script's shot.
+    pub fn clear_lights(&mut self) {
+        if !self.lights.is_empty() {
+            self.push_undo();
+            self.lights.clear();
+            self.revision += 1;
+        }
+    }
+
+    /// Add the script's camera and lights to GLB bytes (a no-op for other formats).
+    fn with_shot(&self, bytes: Vec<u8>, yup: bool) -> Result<Vec<u8>, String> {
+        add_shot_to_glb(
+            &bytes,
+            self.camera.as_ref(),
+            &self.lights,
+            yup,
+            self.unit.meters_per_unit(),
+        )
     }
 
     /// Record that the current scene revision has been visually rendered (e.g. PNG preview).
@@ -815,6 +874,7 @@ impl Scene {
         let bytes = crate::export_opts::export_mesh_bytes_opts(mesh, ext, &self.glb_options(true))?;
         if ext.trim_start_matches('.').eq_ignore_ascii_case("glb") {
             self.mark_approximate_glb(bytes)
+                .and_then(|bytes| self.with_shot(bytes, true))
         } else {
             Ok(bytes)
         }
@@ -872,6 +932,7 @@ impl Scene {
             let mesh = self.get_part(name)?;
             return write_glb_bytes_opts_named(mesh, &self.glb_options(true), name)
                 .and_then(|bytes| self.mark_approximate_glb(bytes))
+                .and_then(|bytes| self.with_shot(bytes, true))
                 .map_err(SceneError::OpFailed);
         }
         let mesh = self.merged_scene_mesh()?;
@@ -963,6 +1024,7 @@ impl Scene {
             .collect();
         crate::export_opts::add_glb_provenance_with_decals(&glb, self.unit, &extras, &asset_decals)
             .and_then(|bytes| self.mark_approximate_glb(bytes))
+            .and_then(|bytes| self.with_shot(bytes, opts.yup))
             .map_err(SceneError::OpFailed)
     }
 
@@ -1003,6 +1065,7 @@ impl Scene {
         out.eval_warnings = self.eval_warnings.clone();
         out.boolean_approximate = self.boolean_approximate;
         out.unit = self.unit;
+        // The shot (camera and lights) is tied to the source frame: a remapped scene starts without one.
         // As for part pivots, keep explicit world points and resolve bounds on the mapped geometry.
         out.group_pivots = self.group_pivots.clone();
         out.group_frames = Arc::clone(&self.group_frames);
@@ -1178,6 +1241,8 @@ impl Scene {
             op_counter: self.op_counter,
             unit: self.unit,
             export_settings: self.export_settings,
+            camera: self.camera,
+            lights: self.lights.clone(),
             saved_seq: 0,
         }
     }
@@ -1195,6 +1260,8 @@ impl Scene {
         self.op_counter = snap.op_counter;
         self.unit = snap.unit;
         self.export_settings = snap.export_settings;
+        self.camera = snap.camera;
+        self.lights = snap.lights;
     }
 
     /// Execute `f` inside an isolated transaction: commits on `Ok`, rolls back completely on `Err`.
@@ -1231,7 +1298,10 @@ impl Scene {
         let remaining = self.history.undo_stack.len();
         let popped = tx.history.undo_stack.len().saturating_sub(remaining);
         let baseline = tx.history.undo_stack.get(remaining).unwrap_or(&tx.pre_snapshot);
-        let settings_changed = self.unit != baseline.unit || self.export_settings != baseline.export_settings;
+        let settings_changed = self.unit != baseline.unit
+            || self.export_settings != baseline.export_settings
+            || self.camera != baseline.camera
+            || self.lights != baseline.lights;
         let edits = self.revision - tx.pre_revision > popped as u64
             || settings_changed
             || self.scalars != baseline.scalars;

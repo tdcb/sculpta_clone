@@ -43,6 +43,8 @@ Run `sculta spec` for the language reference.
 | `--draw <path.svg>` | None | Yes | Yes | Emit 3-view orthographic SVG engineering drawing. |
 | `[file\|-]` | stdin | Yes | Yes | Script file path; reads stdin when omitted or `-`. |
 
+A script can declare a shot with `camera(...)` and `light(...)`. Every `.glb` written by `eval --out` (single part or `--scene`) then carries the glTF camera node and `KHR_lights_punctual` lights, so a renderer such as Jolteon or Blender opens the model with the script's framing and lighting.
+
 ## `render`, `draw`, and `spec` options
 
 ### `render`

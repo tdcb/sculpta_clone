@@ -32,6 +32,7 @@ pub mod remesh;
 pub mod render;
 pub mod scene;
 pub mod selector;
+pub mod shot;
 pub(crate) mod simd;
 pub mod spatial;
 pub mod step_brep;
@@ -46,5 +47,6 @@ pub use invariants::{LintFinding, LintOptions, LintProfile, LintReport, LintSeve
 pub use mesh::{DecalAnchor, Face, LineageId, Material, Pivot, PolyMesh, Tag, TangentMode, Texture};
 pub use scene::{Observation, Scene, SceneError};
 pub use selector::{EdgeSelector, FaceSelector};
+pub use shot::{CameraSpec, LightKind, LightSpec};
 pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};
 pub use units::Unit;
