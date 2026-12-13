@@ -371,7 +371,15 @@ fn sandbox_step_load_points_to_a_glb_without_requesting_a_step_upload() {
 
 #[test]
 fn pipe_surfaces_kernel_refusals_by_operation_name() {
-    assert!(pipe_err("p = text3d(\"A\u{e7}\", height=0.5, depth=0.1)").contains("text3d: unsupported character"));
+    let unsupported = pipe_err("p = text3d(\"A\u{e7}\", height=0.5, depth=0.1)");
+    assert!(
+        unsupported.contains("text3d: unsupported character"),
+        "{unsupported}"
+    );
+    assert!(
+        unsupported.contains("pass font=\"file.ttf\" for other characters"),
+        "{unsupported}"
+    );
     assert!(pipe_err("p = revolve([(0,0),(1,0),(-0.5,1),(0,1)])").contains("negative radius"));
     assert!(pipe_err("p = box(2,2,1) | inset(top, 5)").contains("does not fit"));
     assert!(pipe_err("p = box(2,2,1) | inset(top, 0)").contains("inset: amount"));
@@ -853,4 +861,240 @@ fn box_errors_state_the_exclusive_dimension_minimum() {
         assert!(err.contains("box requires finite dimensions > 1e-9"), "{err}");
         assert!(err.contains("sx=") && err.contains("sy=") && err.contains("sz="), "{err}");
     }
+}
+
+#[test]
+fn pipe_text3d_custom_font_via_asset_and_strict_mode() {
+    // Minimal valid TrueType font with glyph 'П' (U+041F) and 'O' (U+004F, with inner hole).
+    let mut glyf = Vec::<u8>::new();
+    let mut loca_offsets = vec![0u32]; // glyph 0 = .notdef
+
+    let push_glyph = |glyf: &mut Vec<u8>, loca: &mut Vec<u32>, contours: &[&[(i16, i16)]]| {
+        loca.push(glyf.len() as u32);
+        let (mut xmin, mut ymin, mut xmax, mut ymax) = (i16::MAX, i16::MAX, i16::MIN, i16::MIN);
+        for c in contours {
+            for &(x, y) in *c {
+                xmin = xmin.min(x);
+                ymin = ymin.min(y);
+                xmax = xmax.max(x);
+                ymax = ymax.max(y);
+            }
+        }
+        glyf.extend_from_slice(&(contours.len() as i16).to_be_bytes());
+        glyf.extend_from_slice(&xmin.to_be_bytes());
+        glyf.extend_from_slice(&ymin.to_be_bytes());
+        glyf.extend_from_slice(&xmax.to_be_bytes());
+        glyf.extend_from_slice(&ymax.to_be_bytes());
+        let mut end = -1i32;
+        for c in contours {
+            end += c.len() as i32;
+            glyf.extend_from_slice(&(end as u16).to_be_bytes());
+        }
+        glyf.extend_from_slice(&0u16.to_be_bytes()); // instructionLength
+        for c in contours {
+            for _ in *c {
+                glyf.push(0x01); // on-curve
+            }
+        }
+        let mut px = 0i16;
+        for c in contours {
+            for &(x, _) in *c {
+                glyf.extend_from_slice(&(x - px).to_be_bytes());
+                px = x;
+            }
+        }
+        let mut py = 0i16;
+        for c in contours {
+            for &(_, y) in *c {
+                glyf.extend_from_slice(&(y - py).to_be_bytes());
+                py = y;
+            }
+        }
+        while glyf.len() % 4 != 0 {
+            glyf.push(0);
+        }
+    };
+
+    push_glyph(
+        &mut glyf,
+        &mut loca_offsets,
+        &[
+            &[(80, 0), (80, 700), (620, 700), (620, 0)],
+            &[(200, 120), (500, 120), (500, 580), (200, 580)],
+        ],
+    );
+    push_glyph(
+        &mut glyf,
+        &mut loca_offsets,
+        &[&[
+            (80, 0),
+            (80, 700),
+            (620, 700),
+            (620, 0),
+            (500, 0),
+            (500, 580),
+            (200, 580),
+            (200, 0),
+        ]],
+    );
+    loca_offsets.push(glyf.len() as u32);
+
+    let mut loca = Vec::new();
+    for o in &loca_offsets {
+        loca.extend_from_slice(&o.to_be_bytes());
+    }
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    head[40..42].copy_from_slice(&1000i16.to_be_bytes());
+    head[42..44].copy_from_slice(&1000i16.to_be_bytes());
+    head[50..52].copy_from_slice(&1i16.to_be_bytes());
+
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
+    hhea[34..36].copy_from_slice(&3u16.to_be_bytes());
+
+    let mut maxp = vec![0u8; 32];
+    maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&3u16.to_be_bytes());
+
+    let mut hmtx = Vec::new();
+    for adv in [500u16, 700, 700] {
+        hmtx.extend_from_slice(&adv.to_be_bytes());
+        hmtx.extend_from_slice(&0i16.to_be_bytes());
+    }
+
+    let entries: [(u16, u16); 2] = [(b'O' as u16, 1), ('П' as u16, 2)];
+    let seg_count = 3u16;
+    let mut fmt4 = Vec::new();
+    fmt4.extend_from_slice(&4u16.to_be_bytes());
+    let len_pos = fmt4.len();
+    fmt4.extend_from_slice(&0u16.to_be_bytes());
+    fmt4.extend_from_slice(&0u16.to_be_bytes());
+    fmt4.extend_from_slice(&(seg_count * 2).to_be_bytes());
+    fmt4.extend_from_slice(&2u16.to_be_bytes());
+    fmt4.extend_from_slice(&0u16.to_be_bytes());
+    fmt4.extend_from_slice(&0u16.to_be_bytes());
+    for &(cp, _) in &entries {
+        fmt4.extend_from_slice(&cp.to_be_bytes());
+    }
+    fmt4.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    fmt4.extend_from_slice(&0u16.to_be_bytes());
+    for &(cp, _) in &entries {
+        fmt4.extend_from_slice(&cp.to_be_bytes());
+    }
+    fmt4.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    for &(cp, gid) in &entries {
+        fmt4.extend_from_slice(&(gid.wrapping_sub(cp) as i16).to_be_bytes());
+    }
+    fmt4.extend_from_slice(&1i16.to_be_bytes());
+    for _ in 0..seg_count {
+        fmt4.extend_from_slice(&0u16.to_be_bytes());
+    }
+    let fmt4_len = fmt4.len() as u16;
+    fmt4[len_pos..len_pos + 2].copy_from_slice(&fmt4_len.to_be_bytes());
+
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&3u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend_from_slice(&fmt4);
+
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+        (*b"cmap", cmap),
+        (*b"glyf", glyf),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"loca", loca),
+        (*b"maxp", maxp),
+    ];
+    tables.sort_by_key(|(t, _)| *t);
+
+    let mut font_bytes = Vec::new();
+    font_bytes.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    font_bytes.extend_from_slice(&(tables.len() as u16).to_be_bytes());
+    font_bytes.extend_from_slice(&64u16.to_be_bytes());
+    font_bytes.extend_from_slice(&2u16.to_be_bytes());
+    font_bytes.extend_from_slice(&48u16.to_be_bytes());
+    let mut off = (12 + 16 * tables.len()) as u32;
+    for (tag, data) in &tables {
+        font_bytes.extend_from_slice(tag);
+        font_bytes.extend_from_slice(&0u32.to_be_bytes());
+        font_bytes.extend_from_slice(&off.to_be_bytes());
+        font_bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        off += ((data.len() + 3) & !3) as u32;
+    }
+    for (_, data) in &tables {
+        font_bytes.extend_from_slice(data);
+        while font_bytes.len() % 4 != 0 {
+            font_bytes.push(0);
+        }
+    }
+
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    s.allow_fs_import = false;
+    s.insert_asset("demo.ttf", font_bytes.clone());
+
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "a = text3d(\"ПO\", height=0.5, depth=0.1, font=\"demo.ttf\")\nb = text(\"O\", 0.5, 0.1, \"demo.ttf\")",
+    )
+    .expect("custom font text3d in pipe");
+    assert!(s.get_invariants("a").expect("a inv").watertight);
+    assert!(s.get_invariants("b").expect("b inv").watertight);
+
+    let err = eval_script(
+        &mut s,
+        Dialect::Pipe,
+        "c = text3d(\"O\", height=0.5, depth=0.1, font=\"missing.ttf\")",
+    )
+    .unwrap_err();
+    assert!(err.contains("filesystem import disabled"), "{err}");
+
+    let root = std::env::temp_dir().join(format!("sculta-font-pipe-root-{}", std::process::id()));
+    let denied =
+        std::env::temp_dir().join(format!("sculta-font-pipe-denied-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create font root");
+    std::fs::create_dir_all(&denied).expect("create denied root");
+    let font_path = root.join("disk.ttf");
+    std::fs::write(&font_path, &font_bytes).expect("write disk font");
+
+    s.allow_fs_import = true;
+    s.fs_import_root = None;
+    s.set_fs_import_roots(vec![root.clone()]);
+    eval_script(
+        &mut s,
+        Dialect::Pipe,
+        &format!(
+            "d = text3d(\"O\", height=0.5, depth=0.1, font={:?})",
+            font_path.to_string_lossy()
+        ),
+    )
+    .expect("custom font from an allowed MCP root");
+    assert!(s.get_invariants("d").expect("d inv").watertight);
+
+    s.set_fs_import_roots(vec![denied.clone()]);
+    let err = eval_script(
+        &mut s,
+        Dialect::Pipe,
+        &format!(
+            "e = text3d(\"O\", height=0.5, depth=0.1, font={:?})",
+            font_path.to_string_lossy()
+        ),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("outside the allowed --root folder(s)"),
+        "{err}"
+    );
+
+    std::fs::remove_dir_all(root).expect("remove font root");
+    std::fs::remove_dir_all(denied).expect("remove denied root");
 }

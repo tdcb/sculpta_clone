@@ -20,9 +20,13 @@ use crate::selector::{EdgeSelector, FaceSelector};
 use crate::units::Unit;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use thiserror::Error;
+
+/// Maximum size for a single attached or disk-backed binary asset (16 MiB).
+pub const MAX_ASSET_BYTES: usize = 16 * 1024 * 1024;
 
 /// What to do about overlapping shells. Only `mirror`, `array` and `radial` take `union=`.
 const OVERLAP_HINT: &str = "Split the shells into separate parts or use union=true with mirror, array or radial.";
@@ -241,6 +245,12 @@ fn observed_volume_delta(previous: f64, current: f64) -> f64 {
     }
 }
 
+fn asset_too_large(path_or_key: &str, len: u64) -> String {
+    format!(
+        "asset '{path_or_key}' is too large ({len} bytes; maximum is {MAX_ASSET_BYTES})"
+    )
+}
+
 impl Scene {
     pub fn new() -> Self {
         Self {
@@ -382,6 +392,36 @@ impl Scene {
             }
         }
         self.assets.insert(key, bytes);
+    }
+
+    /// Load raw binary asset bytes (for example a `.ttf`/`.otf` font) from an
+    /// attached in-memory asset or from disk under the same import sandbox as `load()`.
+    /// Both sources are capped at [`MAX_ASSET_BYTES`] so a large file cannot amplify memory use.
+    pub fn load_asset_bytes(&self, path_or_key: &str) -> Result<Vec<u8>, String> {
+        if let Some(bytes) = self.assets.get(path_or_key) {
+            if bytes.len() > MAX_ASSET_BYTES {
+                return Err(asset_too_large(path_or_key, bytes.len() as u64));
+            }
+            return Ok(bytes.clone());
+        }
+        let path = self.resolve_import_path(path_or_key)?;
+        let file = std::fs::File::open(&path)
+            .map_err(|e| format!("cannot read '{path_or_key}': {e}"))?;
+        let len = file
+            .metadata()
+            .map_err(|e| format!("cannot read '{path_or_key}': {e}"))?
+            .len();
+        if len > MAX_ASSET_BYTES as u64 {
+            return Err(asset_too_large(path_or_key, len));
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.take(MAX_ASSET_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("cannot read '{path_or_key}': {e}"))?;
+        if bytes.len() > MAX_ASSET_BYTES {
+            return Err(asset_too_large(path_or_key, bytes.len() as u64));
+        }
+        Ok(bytes)
     }
 
     /// Load a mesh from attached in-memory assets or (if `allow_fs_import`) from disk,

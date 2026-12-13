@@ -99,7 +99,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
 | `arc_tube(center=(x,y,z), rx=, rz=, start=-90, end=90, r=0.08)` | Curved handle / arc sweep |
 | `tube([(x,y,z), ...], r=0.08)` | Polyline pipe sweep |
 | `sheet([[(x,y,z), ...], ...], t=0.02)` | Thickened surface through a grid of points (cloth, canopy, curved panel) |
-| `text3d("TEXT", height=0.3, depth=0.08)` | Watertight 3D extruded vector text |
+| `text3d("TEXT", height=0.3, depth=0.08, font="file.ttf")` | Watertight 3D extruded vector text; `font=` optionally loads a `.ttf`/`.otf` |
 | `load("path.glb\|obj\|stl")` | Import existing `.glb`, `.obj`, or `.stl` mesh (or uploaded asset key in `sculta-server`) |
 
 ### Operations & Selectors

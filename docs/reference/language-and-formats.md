@@ -69,7 +69,17 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 | `loft` | `loft([(z, [(x, y), ...]), ...])` | Equal-size profiles connect their original corners directly. With different vertex counts, `segs` (default 24, range 8–128) sets the ring size. Shorter profiles gain points along edges, longer ones are resampled by perimeter and may lose corners. Use `exact=true` to reject mismatched counts. |
 | `thread` | `thread(r0, r1, pitch, turns)` | Helical screw thread solid (`r0`/`r_minor`, `r1`/`r_major`). |
 | `sweep` | `sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)` | Parallel-transport 3D rail sweep with optional taper and twist. |
-| `text3d` | `text3d("TEXT", height=0.5, depth=0.1)` | Watertight 3D extruded vector text (`size=` alias supported). |
+| `text3d` | `text3d("TEXT", height=0.5, depth=0.1, font="file.ttf")` | Watertight 3D extruded vector text (`size=` alias supported). `font=` optionally loads a local or attached `.ttf`/`.otf`; file reads follow the same sandbox roots as `load()`. |
+
+### Custom fonts for `text3d`
+
+The built-in font is a compact block font for A-Z, 0-9, space, and `- . _ :`. Pass `font=` to `text3d` or `text` to extrude outlines from a TrueType (`.ttf`) or OpenType (`.otf`) font instead:
+
+```text
+sign = text3d("ПРИВІТ", height=10, depth=2, font="fonts/brand.ttf")
+```
+
+`font=` accepts a local path under the same filesystem sandbox as `load()`, or an attached asset key in server/WASM sessions. Assets are limited to 16 MiB. Missing glyphs, invalid font data, and unsupported characters in the built-in font return explicit errors rather than producing blank geometry.
 
 ## Core `Sculta-Pipe` operators and queries
 

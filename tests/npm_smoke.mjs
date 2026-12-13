@@ -86,6 +86,17 @@ section(flange, 0.0)
 
   // Stateful session + tx checkpoint/rollback
   const engine = await loadSculta();
+  const fontSession = engine.createSession();
+  try {
+    fontSession.insertAsset("demo.ttf", Buffer.from("AAEAAAAIAIAAAwAAT1MvMgAAAAAAAACMAAAAYGNtYXAAAAAAAAAA7AAAADRnbHlmAAAAAAAAASAAAABwaGVhZAAAAAAAAAGQAAAANmhoZWEAAAAAAAAByAAAACRobXR4AAAAAAAAAewAAAAMbG9jYQAAAAAAAAH4AAAAEG1heHAAAAAAAAACCAAAACAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAArwAAAAAAAAAAAABAAMAAQAAAAwABAAoAAAABgACAAAAAABPBB///wAAAE8EH////7L74wABAAAAAAAAAAIAUAAAAmwCvAADAAcAAAEBAQEBAQEBAFAAAAIcAAD+XAEsAAD+1AAAArwAAP1EAHgAAAHMAAAAAQBQAAACbAK8AAcAAAEBAQEBAQEBAFAAAAIcAAD/iAAA/tQAAAAAArwAAP1EAAACRAAA/bwAAAABAAAAAAAAAAAAAF8PPPUAAAPoAAAAAAAAAAAAAAAAAAAAAAAA/zgD6APoAAAAAAAAAAEAAAAAAAEAAAMg/zgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAfQAAAK8AAACvAAAAAAAAAAAAAAAAAA4AAAAcAABAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "base64"));
+    const fontObs = fontSession.eval('label = text3d("ПO", height=0.5, depth=0.1, font="demo.ttf")');
+    assert.equal(fontObs.ok, true, fontObs.text);
+    assert.equal(fontObs.parts.label.watertight, true);
+    assert.equal(fontObs.parts.label.non_manifold_edges, 0);
+    assert.equal(fontObs.parts.label.boundary_edges, 0);
+  } finally {
+    fontSession.free();
+  }
   const scaleSession = engine.createSession();
   try {
     scaleSession.eval("base = box(1,1,1)");

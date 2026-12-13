@@ -1571,6 +1571,8 @@ pub fn make_sweep(
     Ok(m)
 }
 
+pub use crate::font::make_text_3d_with_font;
+
 /// Watertight 3D extruded block-stroke typography centered in XY, resting on z in [0, depth].
 /// Supports A-Z, 0-9, '-', '.', '_', ':' and spaces for embossed/debossed CAD labels.
 pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<PolyMesh, String> {
@@ -1650,7 +1652,7 @@ pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<P
             })
             .collect();
         return Err(format!(
-            "text3d: unsupported character(s) {} (the built-in font has A-Z, 0-9, space and - . _ : only)",
+            "text3d: unsupported character(s) {} (the built-in font has A-Z, 0-9, space and - . _ : only; pass font=\"file.ttf\" for other characters)",
             list.join(" ")
         ));
     }
