@@ -73,9 +73,8 @@ class StdlibDraft202012Validator:
         if isinstance(item, bool):
             return ("bool", item)
         if isinstance(item, (int, float)):
-            if math.isfinite(item) and float(item).is_integer():
-                return ("num", int(item))
-            return ("num", float(item))
+            # Python numbers already compare and hash by value, including 1 and 1.0.
+            return ("num", item)
         if isinstance(item, str):
             return ("str", item)
         if item is None:
@@ -95,7 +94,9 @@ class StdlibDraft202012Validator:
         if expected == "string":
             return isinstance(val, str)
         if expected == "integer":
-            return isinstance(val, int) and not isinstance(val, bool)
+            return (isinstance(val, int) and not isinstance(val, bool)) or (
+                isinstance(val, float) and val.is_integer()
+            )
         if expected == "number":
             return isinstance(val, (int, float)) and not isinstance(val, bool)
         if expected == "boolean":
@@ -105,11 +106,13 @@ class StdlibDraft202012Validator:
         return True
 
     def _validate(self, val: Any, schema: dict[str, Any], path: str, errors: list[str]) -> None:
-        if "const" in schema and val != schema["const"]:
+        if "const" in schema and self._canonical_value(val) != self._canonical_value(schema["const"]):
             errors.append(f"{path}: value does not equal const {schema['const']!r}")
 
-        if "enum" in schema and val not in schema["enum"]:
-            errors.append(f"{path}: value {val!r} not in enum {schema['enum']!r}")
+        if "enum" in schema:
+            key = self._canonical_value(val)
+            if not any(key == self._canonical_value(choice) for choice in schema["enum"]):
+                errors.append(f"{path}: value {val!r} not in enum {schema['enum']!r}")
 
         if "type" in schema:
             t = schema["type"]
