@@ -7,7 +7,7 @@
 //!   call  := ID '(' [arg (',' arg)*] ')'
 //!   arg   := [ID '='] expr
 
-use crate::pipe_expr;
+use crate::{curve_profile, pipe_expr};
 use sculta_core::boolean::BoolOp;
 use sculta_core::math::{Aabb, Vec3};
 use sculta_core::selector::{EdgeSelector, FaceSelector};
@@ -341,7 +341,7 @@ impl Val {
             )),
         }
     }
-    fn as_vec3_list(&self, ctx: &str) -> Result<Vec<Vec3>, String> {
+    pub(crate) fn as_vec3_list(&self, ctx: &str) -> Result<Vec<Vec3>, String> {
         match self {
             // Three elements with no tuple among them can only be one point, so a wrong
             // element is reported as such, wherever it sits.
@@ -362,7 +362,7 @@ impl Val {
             _ => Err(format!("{ctx}: expected (x,y,z) or [(x,y,z), ...]")),
         }
     }
-    fn as_vec2_list(&self, ctx: &str) -> Result<Vec<(f64, f64)>, String> {
+    pub(crate) fn as_vec2_list(&self, ctx: &str) -> Result<Vec<(f64, f64)>, String> {
         match self {
             Val::List(items) => {
                 let mut out = Vec::with_capacity(items.len());
@@ -434,7 +434,7 @@ fn whole_count_named(v: f64, param: &str, ctx: &str) -> Result<usize, String> {
 }
 
 /// Count-like arguments (segs, levels, n, degree) must be whole non-negative integers.
-fn whole_count(v: f64, ctx: &str) -> Result<usize, String> {
+pub(crate) fn whole_count(v: f64, ctx: &str) -> Result<usize, String> {
     whole_count_named(v, "count arguments (segs, levels, n, degree)", ctx)
 }
 
@@ -598,7 +598,7 @@ fn check_allowed_kwargs(
     }
 }
 
-fn warn_if_clamped(
+pub(crate) fn warn_if_clamped(
     scene: &mut Scene,
     op: &str,
     param: &str,
@@ -624,7 +624,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "clamp" => 3,
         "len" | "sum" => 1,
         "bezier" => 2,
-        "nurbs" | "bspline" => 3,
+        "nurbs" | "bspline" | "spline" => 3,
         "clearance" | "section" => 2,
         "features" | "facts" => 1,
         "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" => 1,
@@ -760,6 +760,7 @@ const CALL_NAMES: &[&str] = &[
     "bezier",
     "nurbs",
     "bspline",
+    "spline",
     "clearance",
     "section",
     "features",
@@ -936,7 +937,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "rand" => &["i", "seed"],
         "len" | "sum" => &["xs", "list"],
         "bezier" => &["points", "pts", "segs", "segments"],
-        "nurbs" | "bspline" => &[
+        "nurbs" | "bspline" | "spline" => &[
             "points", "pts", "degree", "deg", "segs", "segments", "weights",
         ],
         "clearance" => &["a", "b"],
@@ -2308,51 +2309,8 @@ impl<'a> Parser<'a> {
                 }
                 return finite_result(total, &ctx);
             }
-            "bezier" => {
-                let ctrl = kw
-                    .get("points")
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| pos.first())
-                    .ok_or(format!("{ctx}: missing control points"))?
-                    .as_vec3_list(&ctx)?;
-                let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(24.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "bezier", "segs", segs, 4, 128);
-                let pts = sculta_core::curves::eval_bezier_3d(&ctrl, segs)
-                    .map_err(|e| format!("{ctx}: {e}"))?;
-                return Ok(Val::List(
-                    pts.into_iter()
-                        .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
-                        .collect(),
-                ));
-            }
-            "nurbs" | "bspline" => {
-                let ctrl = kw
-                    .get("points")
-                    .or_else(|| kw.get("pts"))
-                    .or_else(|| pos.first())
-                    .ok_or(format!("{ctx}: missing control points"))?
-                    .as_vec3_list(&ctx)?;
-                let degree = whole_count(get_num_any(1, &["degree", "deg"], Some(3.0))?, &ctx)?;
-                let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(32.0))?, &ctx)?;
-                warn_if_clamped(self.scene, "nurbs", "segs", segs, 4, 128);
-                let weights: Option<Vec<f64>> = kw
-                    .get("weights")
-                    .map(|v| match v {
-                        Val::List(items) => items
-                            .iter()
-                            .map(|it| it.as_num(&ctx))
-                            .collect::<Result<Vec<_>, _>>(),
-                        _ => Err(format!("{ctx}: weights must be list of numbers")),
-                    })
-                    .transpose()?;
-                let pts =
-                    sculta_core::curves::eval_nurbs_3d(&ctrl, weights.as_deref(), degree, segs)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
-                return Ok(Val::List(
-                    pts.into_iter()
-                        .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
-                        .collect(),
-                ));
+            "bezier" | "nurbs" | "bspline" | "spline" => {
+                return curve_profile::eval_curve(self.scene, name, &pos, &kw, get_num_any, &ctx);
             }
             "clearance" => {
                 let (ma, a_name) = if let Some(v) = pos.first() {
@@ -2884,7 +2842,7 @@ impl<'a> Parser<'a> {
                     .or_else(|| kw.get("pts"))
                     .or_else(|| pos.first())
                     .ok_or(format!("{ctx}: missing profile list"))?;
-                let prof = prof_val.as_vec2_list(&ctx)?;
+                let prof = curve_profile::revolve_profile(prof_val, &ctx)?;
                 let segs = whole_count(get_num_any(1, &["segs", "segments"], Some(32.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "revolve", "segs", segs, 3, 128);
                 let (mesh, warning) = sculta_core::primitives::make_revolve_with_warning(&prof, segs, op_id)
