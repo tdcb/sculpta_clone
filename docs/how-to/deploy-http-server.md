@@ -118,6 +118,7 @@ curl -sS http://127.0.0.1:8080/v1/process \
 
 - Worker count defaults to `available_parallelism().clamp(1, 8)` and can be tuned up to `64` via `--workers` or `SCULTA_WORKERS`.
 - The request queue is bounded to `workers * 8` pending jobs. When saturated, `sculta-server` immediately returns `503 Service Unavailable` with JSON error `"worker queue saturated"` so an upstream load balancer can shed load or retry.
+- Each `/v1/eval` script gets a wall-clock budget of 10 seconds (`--eval-timeout <secs>` or `SCULTA_EVAL_TIMEOUT`; `0` disables). A script that runs past it is rolled back and answered with `422 Unprocessable Entity` and the error `script exceeds evaluation time limit`. The check runs between statements and expressions, so one long kernel operation finishes before the script stops.
 - Do not send `Transfer-Encoding: chunked` requests; `sculta-server` requires `Content-Length` and returns `501 Not Implemented` for chunked bodies.
 - Place `sculta-server` behind a TLS-terminating reverse proxy (such as Caddy, nginx, or Envoy) when exposing it beyond loopback.
 

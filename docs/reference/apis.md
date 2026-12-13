@@ -89,6 +89,7 @@ Binary built with `cargo build --profile static-release -p sculta-server` (exclu
 | --- | --- | --- | --- |
 | `--bind`, `-b` | `SCULTA_BIND` | `127.0.0.1:8080` (`Dockerfile` sets `0.0.0.0:8080`) | TCP `host:port` bind address. |
 | `--workers`, `-w` | `SCULTA_WORKERS` | `available_parallelism().clamp(1, 8)` | Clamped to `1..=64`. |
+| `--eval-timeout` | `SCULTA_EVAL_TIMEOUT` | `10` | Seconds of wall-clock time one `/v1/eval` script may run; `0` disables, capped at `3600`. Checked between statements and expressions, so a single running operation finishes first. |
 
 ### Routes
 
@@ -114,6 +115,7 @@ Binary built with `cargo build --profile static-release -p sculta-server` (exclu
 | Host filesystem access | `scene.allow_fs_import = false` (assets via base64 only) | `422 Unprocessable Entity` |
 | Max statements per request | `scene.max_statements = 1_024` | `422 Unprocessable Entity` |
 | Max request body size | `MAX_BODY_BYTES = 16 MiB` (`16 * 1024 * 1024`) | `413 Payload Too Large` |
+| Script evaluation time (`/v1/eval`) | `--eval-timeout` / `SCULTA_EVAL_TIMEOUT` (default `10` s) | `422 Unprocessable Entity` |
 | Max header line / header count | `16 KiB` per line, `128` lines, `64` unique headers | `431 Request Header Fields Too Large` |
 | Chunked request bodies | Rejected (`Content-Length` required) | `501 Not Implemented` |
 | Worker queue capacity | `workers * 8` bounded `sync_channel` | `503 Service Unavailable` |

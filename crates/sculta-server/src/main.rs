@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -86,9 +87,22 @@ fn parse_worker_count(raw: Option<&str>, default_workers: usize) -> usize {
         .clamp(1, 64)
 }
 
+const DEFAULT_EVAL_TIMEOUT_SECS: u64 = 10;
+const MAX_EVAL_TIMEOUT_SECS: u64 = 3_600;
+
+/// Wall-clock budget for one `/v1/eval` script in seconds (`0` = unlimited); set once at startup.
+static EVAL_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(DEFAULT_EVAL_TIMEOUT_SECS);
+
+fn parse_eval_timeout(raw: Option<&str>, default_secs: u64) -> u64 {
+    raw.and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(default_secs)
+        .min(MAX_EVAL_TIMEOUT_SECS)
+}
+
 struct Config {
     bind: String,
     workers: usize,
+    eval_timeout_secs: u64,
 }
 
 fn parse_args() -> Config {
@@ -99,6 +113,8 @@ fn parse_args() -> Config {
         .unwrap_or(4);
     let env_workers = std::env::var("SCULTA_WORKERS").ok();
     let mut workers = parse_worker_count(env_workers.as_deref(), default_workers);
+    let env_eval_timeout = std::env::var("SCULTA_EVAL_TIMEOUT").ok();
+    let mut eval_timeout_secs = parse_eval_timeout(env_eval_timeout.as_deref(), DEFAULT_EVAL_TIMEOUT_SECS);
 
     let mut i = 0;
     while i < args.len() {
@@ -111,10 +127,14 @@ fn parse_args() -> Config {
                 workers = args[i + 1].parse().unwrap_or(default_workers).clamp(1, 64);
                 i += 2;
             }
+            "--eval-timeout" if i + 1 < args.len() => {
+                eval_timeout_secs = parse_eval_timeout(Some(&args[i + 1]), DEFAULT_EVAL_TIMEOUT_SECS);
+                i += 2;
+            }
             "-h" | "--help" => {
                 println!(
                     "sculta-server {VERSION} — headless pure-Rust 3D HTTP microservice\n\
-                     USAGE: sculta-server [--bind 127.0.0.1:8080] [--workers 4]\n\
+                     USAGE: sculta-server [--bind 127.0.0.1:8080] [--workers 4] [--eval-timeout 10]\n\
                      ENDPOINTS:\n\
                        GET  /health\n\
                        GET  /spec[?dialect=compact|gbnf=1|topic=deform|curves|uv|remesh|scene]\n\
@@ -126,7 +146,7 @@ fn parse_args() -> Config {
             _ => i += 1,
         }
     }
-    Config { bind, workers }
+    Config { bind, workers, eval_timeout_secs }
 }
 
 /// Minimal pure-Rust RFC 4648 base64 decoder (zero external crates).
@@ -220,6 +240,11 @@ fn content_type_for(fmt: &str) -> &'static str {
 }
 
 fn handle_eval(body: &[u8]) -> HttpResponse {
+    handle_eval_within(body, Duration::from_secs(EVAL_TIMEOUT_SECS.load(Ordering::Relaxed)))
+}
+
+/// `eval_timeout` bounds script evaluation only (zero = unlimited); see `Scene::eval_deadline`.
+fn handle_eval_within(body: &[u8], eval_timeout: Duration) -> HttpResponse {
     let t0 = Instant::now();
     let req: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
@@ -272,6 +297,9 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
         }
     }
 
+    if !eval_timeout.is_zero() {
+        scene.eval_deadline = Instant::now().checked_add(eval_timeout);
+    }
     let obs = match eval_script(&mut scene, dialect, code) {
         Ok(o) => o,
         Err(e) => return HttpResponse::json(422, "Unprocessable Entity", json!({ "ok": false, "error": e })),
@@ -657,6 +685,7 @@ fn send_503(mut s: TcpStream, reason: &'static str) {
 
 fn main() {
     let cfg = parse_args();
+    EVAL_TIMEOUT_SECS.store(cfg.eval_timeout_secs, Ordering::Relaxed);
     let listener = TcpListener::bind(&cfg.bind).unwrap_or_else(|e| {
         eprintln!("ERR: failed to bind {}: {e}", cfg.bind);
         std::process::exit(1);
@@ -761,6 +790,33 @@ mod tests {
         assert_eq!(parse_worker_count(Some("abc"), 4), 4);
         assert_eq!(parse_worker_count(None, 4), 4);
         assert_eq!(parse_worker_count(Some("8"), 4), 8);
+    }
+
+    #[test]
+    fn parse_eval_timeout_defaults_and_caps() {
+        assert_eq!(parse_eval_timeout(None, 10), 10);
+        assert_eq!(parse_eval_timeout(Some("abc"), 10), 10);
+        assert_eq!(parse_eval_timeout(Some("0"), 10), 0);
+        assert_eq!(parse_eval_timeout(Some("45"), 10), 45);
+        assert_eq!(parse_eval_timeout(Some("999999999"), 10), MAX_EVAL_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn eval_stops_at_the_wall_clock_budget() {
+        // Each statement is cheap, but together they run far past a 50 ms budget.
+        let stmt = "p = union([sphere(1, segs=48, at=(i*0.7,0,0)) for i in range(12)])\n";
+        let body = json!({ "code": stmt.repeat(40), "format": "text" }).to_string();
+
+        let resp = handle_eval_within(body.as_bytes(), Duration::from_millis(50));
+        let text = String::from_utf8_lossy(&resp.body).into_owned();
+        assert_eq!(resp.status, 422, "{text}");
+        assert!(text.contains("script exceeds evaluation time limit"), "{text}");
+
+        // A zero timeout means unlimited, and a generous one leaves normal scripts alone.
+        for timeout in [Duration::ZERO, Duration::from_secs(600)] {
+            let resp = handle_eval_within(br#"{"code":"p = box(1,1,1)"}"#, timeout);
+            assert_eq!(resp.status, 200, "{}", String::from_utf8_lossy(&resp.body));
+        }
     }
 
     fn base64_encode(bytes: &[u8]) -> String {

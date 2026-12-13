@@ -219,6 +219,9 @@ pub struct Scene {
     fs_import_roots: Option<Box<[std::path::PathBuf]>>,
     pub max_faces_per_part: usize,
     pub max_statements: usize,
+    /// Optional wall-clock deadline for script evaluation (`None` = unlimited, the default).
+    /// Cooperative: evaluators poll [`Scene::check_eval_deadline`]; a running kernel op is not interrupted.
+    pub eval_deadline: Option<std::time::Instant>,
     pub assets: BTreeMap<String, Vec<u8>>,
     pub query_notes: Vec<String>,
     pub eval_warnings: Vec<String>,
@@ -265,9 +268,21 @@ impl Scene {
             fs_import_roots: None,
             max_faces_per_part: 200_000,
             max_statements: 4_096,
+            eval_deadline: None,
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
             eval_warnings: Vec::new(),
+        }
+    }
+
+    /// Errors once `eval_deadline` has passed. The clock is only read when a deadline is set,
+    /// so targets without one (wasm32) are unaffected.
+    pub fn check_eval_deadline(&self) -> Result<(), String> {
+        match self.eval_deadline {
+            Some(deadline) if std::time::Instant::now() >= deadline => {
+                Err("script exceeds evaluation time limit".to_string())
+            }
+            _ => Ok(()),
         }
     }
 
