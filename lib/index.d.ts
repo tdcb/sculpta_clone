@@ -210,6 +210,7 @@ export class ScultaSession {
   exportScenePngBytes(size?: number, view?: ScultaView | string): Uint8Array;
   /** Render a named view (`quad|front|back|right|left|top|iso`) PNG for a part or the full scene. */
   exportViewPngBytes(opts?: {
+    /** Select a single part. Omit when scene is true. */
     part?: string;
     size?: number;
     view?: ScultaView | string;

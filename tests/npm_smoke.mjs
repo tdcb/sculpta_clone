@@ -154,6 +154,11 @@ section(flange, 0.0)
     for (const scene of [false, true]) {
       preview.eval("p = p | move(1,0,0)");
       assert.equal(preview.syncStatus().stale_render, true);
+      assert.throws(
+        () => preview.exportViewPngBytes({ ...opts, scene: true, part: "missing" }),
+        /Choose 'part' or 'scene=true'/
+      );
+      assert.equal(preview.syncStatus().stale_render, true, "rejected render cannot refresh the scene");
       const cutout = preview.exportViewPngBytes({
         ...opts, scene, transparent: true, labels: false, markRendered: false,
       });
