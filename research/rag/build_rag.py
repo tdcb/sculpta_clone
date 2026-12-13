@@ -795,6 +795,18 @@ def build_database(
     max_db_mb: float = 2.0,
     quiet: bool = False,
 ) -> dict[str, Any]:
+    # Never truncate corpus inputs or the active database via --chunks-jsonl.
+    inputs = [SOFTWARE_PATH, MANUFACTURERS_PATH, PAPERS_PATH, REPORT_PATH, SCHEMA_PATH]
+    destinations = [db_path]
+    if emit_chunks_jsonl:
+        destinations.append(chunks_jsonl_path)
+    for index, dest in enumerate(destinations):
+        for other in inputs + destinations[:index]:
+            if dest.resolve() == other.resolve() or (
+                dest.exists() and other.exists() and dest.samefile(other)
+            ):
+                raise ValueError(f"Build paths overlap: {dest} and {other}")
+
     software_records = load_jsonl(SOFTWARE_PATH)
     manufacturer_records = load_jsonl(MANUFACTURERS_PATH)
     paper_records = load_jsonl(PAPERS_PATH)
