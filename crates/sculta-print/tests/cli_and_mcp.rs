@@ -115,11 +115,11 @@ fn test_cli_profiles_subcommand() {
     let all = run_cli(&["profiles", "--json"], None);
     assert_eq!(all.status.code(), Some(0));
     let v: Value = serde_json::from_slice(&all.stdout).expect("profiles json");
-    assert_eq!(v["printers"].as_array().unwrap().len(), 18);
+    assert_eq!(v["printers"].as_array().unwrap().len(), 19);
     assert_eq!(v["materials"].as_array().unwrap().len(), 9);
     assert_eq!(v["heat_inserts"].as_array().unwrap().len(), 6);
 
-    for (tech, expected_printers) in [("fdm", 14), ("sla", 3), ("msla", 3), ("sls", 1)] {
+    for (tech, expected_printers) in [("fdm", 15), ("sla", 3), ("msla", 3), ("sls", 1)] {
         let out = run_cli(&["profiles", "--tech", tech, "--json"], None);
         assert_eq!(out.status.code(), Some(0));
         let j: Value = serde_json::from_slice(&out.stdout).unwrap();

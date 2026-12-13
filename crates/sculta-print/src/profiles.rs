@@ -158,6 +158,7 @@ const H2D_DUAL_EXCLUSIONS: &[ExclusionZone] = &[H2D_LEFT_RESTRICTED, H2D_RIGHT_R
 const BAMBU_NOZZLES: &[f64] = &[0.2, 0.4, 0.6, 0.8];
 const PRUSA_NOZZLES: &[f64] = &[0.25, 0.4, 0.6, 0.8];
 const VORON_NOZZLES: &[f64] = &[0.4, 0.6];
+const KOBRA3_NOZZLES: &[f64] = &[0.2, 0.4, 0.6, 0.8];
 const K1C_NOZZLES: &[f64] = &[0.4];
 const K2_NOZZLES: &[f64] = &[0.4, 0.6, 0.8];
 
@@ -261,6 +262,37 @@ pub static PRINTERS: &[PrinterProfile] = &[
         min_clearance_mm: 0.20,
         max_bridge_mm: 20.0,
         notes: "256 mm open-frame bedslinger with AMS lite (4 slots).",
+    },
+    PrinterProfile {
+        id: "anycubic_kobra_3_v2",
+        name: "Anycubic Kobra 3 V2",
+        manufacturer: "Anycubic",
+        tech: Tech::Fdm,
+        kinematics: Kinematics::Bedslinger,
+        // Bed, height, nozzle sizes and layer range from the Anycubic Slicer Next 2.0.0.7
+        // machine/process profiles "Anycubic Kobra 3 V2 <n> nozzle" (printable_area 255x255, printable_height 260).
+        build_volume_mm: [255.0, 255.0, 260.0],
+        physical_bed_mm: [255.0, 255.0],
+        usable_origin_offset_mm: [0.0, 0.0],
+        exclusion_zones: &[],
+        nozzle_diameters_mm: KOBRA3_NOZZLES,
+        default_nozzle_mm: 0.4,
+        xy_resolution_mm: [0.05, 0.05],
+        layer_height_range_mm: [0.08, 0.28],
+        default_layer_height_mm: 0.20,
+        enclosed: false,
+        heated_chamber_c: None,
+        max_nozzle_temp_c: None,
+        max_bed_temp_c: None,
+        hardened_nozzle: false,
+        multi_material_slots: 1,
+        toolheads: 1,
+        purge: PURGE_NONE,
+        default_overhang_deg: 45.0,
+        min_wall_mm: 0.84,
+        min_clearance_mm: 0.20,
+        max_bridge_mm: 20.0,
+        notes: "255 x 255 x 260 mm i3 bedslinger; single filament (ACE Pro multi-color unit not modelled).",
     },
     PrinterProfile {
         id: "bambu_p1s",
@@ -969,6 +1001,7 @@ pub fn get_printer(id: &str) -> Option<&'static PrinterProfile> {
     let canonical = match key.as_str() {
         "a1_mini" | "a1mini" => "bambu_a1_mini",
         "a1" => "bambu_a1",
+        "kobra_3_v2" | "kobra3_v2" | "kobra3v2" | "anycubic_kobra3_v2" => "anycubic_kobra_3_v2",
         "p1s" => "bambu_p1s",
         "x1c" | "x1_carbon" | "bambu_x1_carbon" => "bambu_x1c",
         "h2d" | "h2d_single" => "bambu_h2d_single",
@@ -1060,12 +1093,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_anycubic_kobra_3_v2_profile_and_aliases() {
+        for alias in [
+            "anycubic_kobra_3_v2",
+            "kobra_3_v2",
+            "Kobra 3 V2",
+            "kobra3v2",
+        ] {
+            let p = get_printer(alias).unwrap_or_else(|| panic!("alias {alias} not found"));
+            assert_eq!(p.id, "anycubic_kobra_3_v2");
+        }
+        let p = get_printer("kobra_3_v2").unwrap();
+        assert_eq!(p.tech, Tech::Fdm);
+        assert_eq!(p.kinematics, Kinematics::Bedslinger);
+        assert_eq!(p.build_volume_mm, [255.0, 255.0, 260.0]);
+        assert_eq!(p.physical_bed_mm, [255.0, 255.0]);
+        assert_eq!(p.default_nozzle_mm, 0.4);
+        assert!(!p.purge.supported);
+    }
+
+    #[test]
     fn test_profile_counts_and_unique_ids() {
-        assert_eq!(PRINTERS.len(), 18);
+        assert_eq!(PRINTERS.len(), 19);
         assert_eq!(MATERIALS.len(), 9);
         assert_eq!(HEAT_INSERTS.len(), 6);
-        assert_eq!(list_printers(None).len(), 18);
-        assert_eq!(list_printers(Some(Tech::Fdm)).len(), 14);
+        assert_eq!(list_printers(None).len(), 19);
+        assert_eq!(list_printers(Some(Tech::Fdm)).len(), 15);
         assert_eq!(list_printers(Some(Tech::Msla)).len(), 3);
         assert_eq!(list_printers(Some(Tech::Sls)).len(), 1);
         assert_eq!(list_materials(Some(Tech::Fdm)).len(), 6);

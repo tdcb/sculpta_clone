@@ -28,6 +28,7 @@
 | `voron_24_250/300/350` | FDM | Flying-Gantry CoreXY | `250³` / `300³` / `350³` | 0.4 / 0.6 mm | Klipper/Moonraker native; ABS/ASA; optional ERCF/BoxTurtle |
 | `creality_k1c` | FDM | CoreXY (enclosed) | `220 × 220 × 250` | **0.4 mm** hardened | CF-ready, Klipper-based |
 | `creality_k2_plus` | FDM | CoreXY (enclosed) | `350 × 350 × 350` | 0.4–0.8 mm | CFS multi-color (up to 16 slots), actively heated chamber |
+| `anycubic_kobra_3_v2` | FDM | Bedslinger | `255 × 255 × 260` | 0.2 / **0.4** / 0.6 / 0.8 mm | Single-filament profile (ACE Pro multi-color not modelled); dimensions from Anycubic Slicer Next machine profile |
 | `elegoo_mars_5_ultra` | MSLA | Tilt-Release LCD | `153.36 × 77.76 × 165` | `18 × 18 µm` (9K) | Tilt-vat; drain holes & suction checks critical |
 | `elegoo_saturn_4_ultra` | MSLA | Tilt-Release LCD | `218.88 × 122.88 × 220` | `19 × 24 µm` (12K) | Tilt-vat; brittle unsupported walls < 1.0 mm |
 | `formlabs_form_4` | MSLA (LFD) | Masked SLA | `200 × 125 × 210` | `50 µm` XY | Engineering resins; 0.5 mm supported / 1.0 mm unsupported walls |
@@ -126,7 +127,7 @@ flowchart LR
 ## 4. Three-Tier Implementation Roadmap
 
 ### Tier 1 — MVP (Shipped in `crates/sculta-print`, 0 new crates)
-- **`profiles.rs`:** 18 verified FDM/SLA/SLS printer profiles, 9 materials and 6 heat-set insert specs with explicit provenance strings. (`fasteners.rs` is not in this crate; the ISO fastener/fit tables live in `crates/sculta-cad/src/fits.rs`.)
+- **`profiles.rs`:** 19 verified FDM/SLA/SLS printer profiles, 9 materials and 6 heat-set insert specs with explicit provenance strings. (`fasteners.rs` is not in this crate; the ISO fastener/fit tables live in `crates/sculta-cad/src/fits.rs`.)
 - **`bvh.rs` + `dfm.rs`:** Pure-Rust DFM audit (`~8–25 ms` on 10k tris): watertight/manifold, self-intersection check (reusing `sculta_core::boolean::check_self_intersections`), brim-aware build-volume fit (+ optional informational compact-bed compatibility flag), overhangs, floating islands, bridge vs. unsupported ceilings, BVH inward raycast min/`p01` wall thickness screen (with small-face fallback), bed-adhesion/CoM stability, multi-part clearance, AMS swap count, material mass/time estimate.
 - **`gate.rs` (Spec-Driven Production Gate & Active Bore Metrology) — not in the crate yet:** Validates an optional declarative `spec.json` contract (`units: "mm"`, target bbox ± tol, expected shells, `min_wall_mm`, `max_overhang_area_pct`, `brim_margin_mm`, declared bores/D-holes with fastener standards, `required_checks`) with deterministic exit codes (`0` pass, `1` requirement failed, `2` invalid contract). Includes active ray probes for declared holes: axial bore-clear & blind-depth probes (ray reach derived from projected mesh extent along the bore axis, never a fixed cap), 4-quadrant material-around breakout checks, median-of-3 jittered radial ring diameter sampling (immune to tessellation-edge leaks), and D-hole flat splitting (`r · cos(φ)`). Reports separate `checked`, `unchecked`, and `exclusions` lists so digital screens are never conflated with physical fit, load, thermal, or shrinkage qualification.
 - **`heatmap.rs`:** Color-coded 4-view diagnostic PNG (`< 4 ms`) by assigning a 5-slot DFM severity palette to `face.mat_id` and calling `sculta_core::render::render_quad_png_bytes` directly (no duplicate renderer).
