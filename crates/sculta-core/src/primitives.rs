@@ -1852,6 +1852,84 @@ pub fn make_gear(
     }
 }
 
+/// Largest turn, in degrees, between two layers of a helical gear's flanks.
+const HELICAL_GEAR_LAYER_DEG: f64 = 2.0;
+
+/// Helical gear: the `make_gear` spur profile, turned about Z by `helix_deg` measured at the pitch
+/// circle. Across the face width the teeth turn by `height * tan(helix) / r_pitch`, centred on the
+/// mid-plane, so tooth 0 stays on +X at z = 0. A positive helix is right-handed (the top face is
+/// turned counter-clockwise seen from +Z); a meshing pair on parallel axes takes opposite hands.
+///
+/// Only the side faces are split into layers along Z (one per `HELICAL_GEAR_LAYER_DEG` of turn);
+/// the end faces keep the spur gear's triangulation. `helix_deg = 0` returns the spur gear.
+pub fn make_helical_gear(
+    teeth: usize,
+    module: f64,
+    height: f64,
+    pressure_angle_deg: f64,
+    bore: f64,
+    helix_deg: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !helix_deg.is_finite() || helix_deg.abs() > 45.0 {
+        return Err(format!("gear: helix must be in -45..=45 degrees (got {helix_deg})"));
+    }
+    let spur = make_gear(teeth, module, height, pressure_angle_deg, bore, op_id)?;
+    if helix_deg == 0.0 {
+        return Ok(spur);
+    }
+    let r_pitch = module * teeth as f64 * 0.5;
+    let total_turn = height * helix_deg.to_radians().tan() / r_pitch;
+    let layers = ((total_turn.abs().to_degrees() / HELICAL_GEAR_LAYER_DEG).ceil() as usize).clamp(2, 64);
+    let hz = 0.5 * height;
+
+    // Every side face of the extrusion is a quad with two vertices on each end face. Split each
+    // vertical edge into `layers` pieces once, shared by the two side faces that use it.
+    let mut m = spur.clone();
+    m.faces.clear();
+    let mut column: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    let mut column_of = |m: &mut PolyMesh, bottom: usize, top: usize| -> Vec<usize> {
+        column
+            .entry(bottom)
+            .or_insert_with(|| {
+                let b = m.verts[bottom];
+                let mut ids = vec![bottom];
+                for k in 1..layers {
+                    let z = -hz + height * k as f64 / layers as f64;
+                    ids.push(m.add_vert(Vec3::new(b.x, b.y, z)));
+                }
+                ids.push(top);
+                ids
+            })
+            .clone()
+    };
+    let at_bottom = |v: Vec3| (v.z + hz).abs() <= 1e-12 * height.max(1.0);
+    for f in &spur.faces {
+        let zs: Vec<bool> = f.verts.iter().map(|&v| at_bottom(spur.verts[v])).collect();
+        if f.verts.len() != 4 || zs.iter().all(|&b| b) || zs.iter().all(|&b| !b) {
+            m.faces.push(f.clone());
+            continue;
+        }
+        // Rotate the loop so it reads bottom, bottom, top, top: [b0, b1, t1, t0].
+        let start = (0..4)
+            .find(|&i| zs[i] && zs[(i + 1) % 4])
+            .ok_or("gear: helical split met a side face that is not a quad between the end faces")?;
+        let q: Vec<usize> = (0..4).map(|i| f.verts[(start + i) % 4]).collect();
+        let c0 = column_of(&mut m, q[0], q[3]);
+        let c1 = column_of(&mut m, q[1], q[2]);
+        for k in 0..layers {
+            let nf = m.add_face_with_tags(smallvec![c0[k], c1[k], c1[k + 1], c0[k + 1]], f.op_id, None, &f.tags);
+            m.faces[nf].mat_id = f.mat_id;
+        }
+    }
+    for v in &mut m.verts {
+        let (s, c) = (total_turn * v.z / height).sin_cos();
+        *v = Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+    }
+    m.ensure_outward_winding();
+    Ok(m)
+}
+
 /// A turn with cos(turn / 2) below this doubles back on itself: its miter would be over a million
 /// times the cross-section, too long for the self-intersection test (tolerance 1e-7 of the part's
 /// size) to still resolve the cross-section.

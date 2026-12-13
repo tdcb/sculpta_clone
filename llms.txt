@@ -51,7 +51,7 @@ cargo build --release
   - `cone(r0, r1, h, segs=32, axis=z)`
   - `pipe(r_out, r_in, h, segs=32, axis=z)`
   - `sphere(r, segs=32)` | `icosphere(r, subdiv=1)` | `torus(R, r, segs=32)`
-  - `gear(teeth, module=1.0, h=1.0, pressure_angle=20, bore=0)` (tooth 0 on `+X`, center distance `m*(z1+z2)/2`, gear 2 rotated `180/z2` degrees for even `z2` or zero for odd `z2`). Rotate `cyl(bore, h)` with the 32-sided bore for a flush fit, or allow clearance.
+  - `gear(teeth, module=1.0, h=1.0, pressure_angle=20, bore=0, helix=0)` (tooth 0 on `+X`, center distance `m*(z1+z2)/2`, gear 2 rotated `180/z2` degrees for even `z2` or zero for odd `z2`). Rotate `cyl(bore, h)` with the 32-sided bore for a flush fit, or allow clearance. `helix=` in degrees turns the teeth along Z (mating gear takes the opposite sign).
   - `revolve([(r,z), ...], segs=32)` (around Z, auto-closes to `r=0`)
   - `arc_tube(center=(x,y,z), rx=, rz=, start=-90, end=90, r=0.08)` (XZ elliptical arc)
   - `tube([(x,y,z), ...], r=0.08, closed=false)`
