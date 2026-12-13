@@ -850,6 +850,33 @@ section(flange, 0.0)
     assert.ok(n2.includes("lint[WARN|PART_INTERSECTION]"), `native missing clash:\n${n2}`);
     assert.equal(w3, nativeParity[3].result.content[0].text, "native/WASM tx checkpoint text");
   }
+  // Force a single trap through the normal engine wrapper in a separate server process.
+  const recovery = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { ScultaSession } from "./lib/index.mjs";
+    const evaluate = ScultaSession.prototype.eval;
+    ScultaSession.prototype.eval = function (code, opts) {
+      if (code === "simulateTrap") {
+        return this._engine._run(() => { throw new WebAssembly.RuntimeError("unreachable"); });
+      }
+      return evaluate.call(this, code, opts);
+    };
+    await import("./bin/sculta-mcp.mjs");
+  `], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env, SCULTA_MCP_ROOT: "", SCULTA_MCP_LOG: "" },
+    input: ["first = box(1,1,1)", "simulateTrap", "second = box(2,2,2)"].map((code, id) =>
+      JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "eval", arguments: { code } } })
+    ).join("\n") + "\n",
+  });
+  assert.equal(recovery.status, 0, recovery.stderr);
+  const [beforeTrap, trapped, afterTrap] = recovery.stdout.trim().split("\n").map(line => JSON.parse(line).result);
+  assert.equal(beforeTrap.isError, false);
+  assert.equal(trapped.isError, true);
+  assert.match(trapped.content[0].text, /unreachable[\s\S]*session was reset/);
+  assert.equal(afterTrap.isError, false);
+  assert.match(afterTrap.content[0].text, /parts=1/);
+
   const invalidPreview = join(tmp, "invalid-preview.png");
   const invalidPreviewGlb = join(tmp, "invalid-preview.glb");
   const renderOptionsRun = spawnSync(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs")], {

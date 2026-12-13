@@ -608,12 +608,15 @@ async function runServer() {
       recSeq += 1;
       const t0 = performance.now();
       const argError = unknownArgumentError(tools, name, args);
-      const [isError, text, pngs] = argError
+      let [isError, text, pngs] = argError
         ? [true, argError, []]
         : await handleToolCall(engine, session, name, args);
       if (engine._trapped) {
         engine = await loadSculta(undefined, { fresh: true });
         session = engine.createSession();
+        isError = true;
+        text += "\nERR: WASM trapped. The session was reset. Replay the model before continuing.";
+        pngs = [];
       }
       if (logPath) {
         const error = await appendJournal(
