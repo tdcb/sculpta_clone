@@ -10,6 +10,9 @@ stdio, captures `SCULTA_MCP_LOG` traces, and grades every task on:
   - Turn count, MCP tool breakdown, `inspect(topic=...)` detours, tool errors
   - MCP bailout rate (how often the agent reaches for a fallback `bash` tool)
 
+The grader checks the last server record, falling back to the final inspect response.
+Unverified outputs fail the freshness check and are reported as null in JSONL.
+
 Modes:
   # Offline deterministic self-test (no API key needed; verifies all 5 tasks + graders via real MCP):
   python3 bench/eval_mcp_ax.py --self-test --server target/debug/sculta-mcp
@@ -27,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import statistics
 import struct
@@ -86,10 +90,18 @@ class AxTrialResult:
     export_calls: int
     mcp_errors: int
     bailout_calls: int
-    stale_render_end: bool
-    stale_export_end: bool
+    stale_render_end: Optional[bool]
+    stale_export_end: Optional[bool]
     wall_ms: float
     tool_breakdown: Dict[str, int] = field(default_factory=dict)
+
+    @property
+    def stale(self) -> Optional[bool]:
+        if self.stale_render_end or self.stale_export_end:
+            return True
+        if self.stale_render_end is None or self.stale_export_end is None:
+            return None
+        return False
 
 
 def _check_glb(path: Path) -> Tuple[bool, str]:
@@ -178,10 +190,12 @@ def _grade_common(
         return errs
     if require_fresh_sync:
         last = journal[-1]
-        if last.get("stale_render"):
-            errs.append("session ended with stale_render=true")
-        if last.get("stale_export"):
-            errs.append("session ended with stale_export=true")
+        for kind in ("render", "export"):
+            stale = last.get(f"stale_{kind}")
+            if stale is True:
+                errs.append(f"session ended with stale_{kind}=true")
+            elif stale is not False:
+                errs.append(f"cannot verify {kind} freshness from MCP journal or final inspect")
     inspect_txt = final_inspect.get("inspect_text", "")
     if "WT=BAD" in inspect_txt or "ERR [" in inspect_txt:
         errs.append("final scene has non-watertight/invalid solid")
@@ -437,14 +451,42 @@ def build_ax_tasks() -> List[AxTask]:
 
 
 def _parse_journal(log_path: Path) -> List[Dict[str, Any]]:
-    if not log_path.is_file():
+    try:
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+        rows = [json.loads(line) for line in lines if line.strip()]
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        # A failed or partial write must not leave a previous edit looking current.
         return []
-    out: List[Dict[str, Any]] = []
-    for line in log_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            out.append(json.loads(line))
-    return out
+    return rows if all(isinstance(row, dict) for row in rows) else []
+
+
+def _trial_journal(
+    server: List[Dict[str, Any]], client: List[Dict[str, Any]], inspect_text: str,
+) -> List[Dict[str, Any]]:
+    # A truncated server trace can end on a fresh build before the final edit.
+    complete = [r.get("tool") for r in server] == [r["tool"] for r in client]
+    journal = server if complete else client
+    if not journal:
+        return []
+    last = journal[-1].copy()
+    sync = re.search(
+        r"^sync: rev=(?P<rev>r\d+) render=(?P<render>\S+) export=(?P<export>\S+)$",
+        inspect_text, re.MULTILINE,
+    )
+    for kind in ("render", "export"):
+        key = f"stale_{kind}"
+        if isinstance(last.get(key), bool):
+            continue
+        # Scene::sync_status reports each output independently. Missing or
+        # unrecognized slots provide no evidence that the file is current.
+        slot = sync[kind] if sync else ""
+        if sync and slot == f"{sync['rev']}(ok)":
+            last[key] = False
+        elif re.fullmatch(r"r\d+\(stale\)", slot):
+            last[key] = True
+        else:
+            last[key] = None
+    return [*journal[:-1], last]
 
 
 def _collect_final_scene_state(mcp: e2e_helpers.McpClient) -> Dict[str, Any]:
@@ -486,8 +528,8 @@ def _summarize_journal_counts(journal: List[Dict[str, Any]]) -> Dict[str, Any]:
         "mcp_calls": len(journal),
         "inspect_topic_calls": inspect_topic,
         "mcp_errors": errors,
-        "stale_render_end": bool(last.get("stale_render", False)),
-        "stale_export_end": bool(last.get("stale_export", False)),
+        "stale_render_end": last.get("stale_render"),
+        "stale_export_end": last.get("stale_export"),
     }
 
 
@@ -604,8 +646,6 @@ def run_task_trial(
                             "tool": tool_name,
                             "args": tool_args,
                             "ok": not bool(res.get("isError", False)),
-                            "stale_render": False,
-                            "stale_export": False,
                         }
                     )
             else:
@@ -673,8 +713,6 @@ def run_task_trial(
                                 "tool": fn_name,
                                 "args": fn_args,
                                 "ok": not bool(res.get("isError", False)),
-                                "stale_render": False,
-                                "stale_export": False,
                             }
                         )
                         if imgs:
@@ -698,9 +736,10 @@ def run_task_trial(
                             )
                         messages.append({"role": "user", "content": user_content})
 
-            # Read server trace BEFORE grading inspect calls (fall back to client trace for older servers without --log)
-            journal = _parse_journal(log_path) or client_journal
+            # Snapshot the trace before the grader adds its own inspect calls.
+            server_journal = _parse_journal(log_path)
             final_state = _collect_final_scene_state(mcp)
+            journal = _trial_journal(server_journal, client_journal, final_state["inspect_text"])
             passed, reasons = task.grade(wd, journal, final_state)
 
         summary = _summarize_journal_counts(journal)
@@ -742,7 +781,7 @@ def print_scorecard(results: List[AxTrialResult]) -> None:
         "|-----|------|------|------:|----------:|--------------:|-------:|---------:|------:|-------------:|--------:|"
     )
     for r in results:
-        stale = "YES" if (r.stale_render_end or r.stale_export_end) else "no"
+        stale = {True: "YES", False: "no", None: "unknown"}[r.stale]
         print(
             f"| {r.arm} | {r.task_id} | {'PASS' if r.passed else 'FAIL'} | {r.turns} | "
             f"{r.mcp_calls} | {r.inspect_topic_calls} | {r.mcp_errors} | {r.bailout_calls} | "
@@ -754,23 +793,24 @@ def print_scorecard(results: List[AxTrialResult]) -> None:
     arms = sorted({r.arm for r in results})
     print("\n### Per-Arm Summary\n")
     print(
-        "| Arm | Schema Toks | Pass Rate | Mean Turns | Mean MCP Calls | Topic Detours | Bailouts | Stale Leaks | Mean Pass Tokens |"
+        "| Arm | Schema Toks | Pass Rate | Mean Turns | Mean MCP Calls | Topic Detours | Bailouts | Stale Leaks | Unknown Sync | Mean Pass Tokens |"
     )
     print(
-        "|-----|------------:|----------:|-----------:|---------------:|--------------:|---------:|------------:|-----------------:|"
+        "|-----|------------:|----------:|-----------:|---------------:|--------------:|---------:|------------:|-------------:|-----------------:|"
     )
     for arm in arms:
         sub = [r for r in results if r.arm == arm]
         passed = [r for r in sub if r.passed]
         mean_pass_toks = statistics.mean([r.total_tokens for r in passed]) if passed else 0.0
-        stale_leaks = sum(1 for r in sub if r.stale_render_end or r.stale_export_end)
+        stale_leaks = sum(r.stale is True for r in sub)
+        unknown_sync = sum(r.stale is None for r in sub)
         print(
             f"| {arm} | {sub[0].schema_tokens} | {len(passed)}/{len(sub)} ({100.0*len(passed)/len(sub):.0f}%) | "
             f"{statistics.mean([r.turns for r in sub]):.2f} | "
             f"{statistics.mean([r.mcp_calls for r in sub]):.2f} | "
             f"{sum(r.inspect_topic_calls for r in sub)} | "
             f"{sum(r.bailout_calls for r in sub)} | "
-            f"{stale_leaks} | {mean_pass_toks:,.0f} |"
+            f"{stale_leaks} | {unknown_sync} | {mean_pass_toks:,.0f} |"
         )
 
 
