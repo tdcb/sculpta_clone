@@ -308,6 +308,36 @@ fn balanced_pm45_diagonal_fins_clear_and_detect_overlap() {
     );
 }
 
+#[test]
+fn self_intersection_check_time_grows_with_the_part_past_the_world_probe() {
+    // 20 and 30 separate dense spheres, about 180,000 and 270,000 triangles. A fixed 6M-pair
+    // world probe runs out between the two and the check retries in five more frames, so 30
+    // spheres took about ten times as long as 20; a world pass that may run past the probe when
+    // a sample says it will clear finishes both in one pass, so the time grows with the part.
+    fn sphere_row(n: usize) -> PolyMesh {
+        let ball = make_sphere(1.0, 96, 48, 0);
+        let mut row = PolyMesh::new();
+        for i in 0..n {
+            let mut b = ball.clone();
+            b.translate(Vec3::new(3.0 * i as f64, 0.0, 0.0));
+            append_mesh(&mut row, &b);
+        }
+        row
+    }
+    let best_of_three = |m: &PolyMesh| {
+        let mut best = f64::INFINITY;
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            assert_eq!(check_self_intersections(m, SELF_INTERSECTION_BUDGET), OverlapCheck::Clear);
+            best = best.min(t0.elapsed().as_secs_f64());
+        }
+        best
+    };
+    let (t20, t30) = (best_of_three(&sphere_row(20)), best_of_three(&sphere_row(30)));
+    eprintln!("self-intersection check: 20 spheres {t20:.3}s, 30 spheres {t30:.3}s");
+    assert!(t30 < 3.0 * t20, "30 spheres took {t30:.3}s against {t20:.3}s for 20: the probe ran out");
+}
+
 // =============================================================================
 // (e) Micro-scale (1e-4 m and smaller) nested overlapping boxes & self-intersections
 // =============================================================================

@@ -6906,6 +6906,14 @@ pub fn has_self_intersections(mesh: &PolyMesh) -> bool {
 /// Candidate triangle-pair visits the strict/observe self-intersection check may spend.
 pub const SELF_INTERSECTION_BUDGET: u64 = 40_000_000;
 
+/// Candidate pairs per triangle the world-axis pass of the self-intersection check may spend past
+/// [`OVERLAP_WORLD_BUDGET`] when a sample of its triangles says it will clear within that, never
+/// more than half the budget. Dense well-shaped meshes need about 25 to 30 per triangle.
+const SI_PROBE_WORK_PER_TRI: u64 = 64;
+
+/// Evenly spaced triangles whose candidates estimate the work of a self-intersection pass.
+const SI_WORK_SAMPLE: usize = 1024;
+
 /// `has_self_intersections` with a work budget (candidate triangle pairs visited). Returns
 /// `Unverified` when the budget runs out before the mesh could be cleared.
 pub fn check_self_intersections(mesh: &PolyMesh, budget: u64) -> OverlapCheck {
@@ -6920,9 +6928,13 @@ pub fn check_self_intersections_with_witness(mesh: &PolyMesh, budget: u64) -> (O
     }
     // World axes first; thin diagonal geometry that defeats axis-aligned boxes gets fast
     // probes in the dominant edge frame and deterministic fallback frames before spending the
-    // full budget.
+    // full budget. A large well-shaped part may run past the world probe, up to a per-triangle
+    // allowance, when a sample says it will clear there; otherwise it would run out and repeat
+    // the same work in every frame.
     let probe = budget.min(OVERLAP_WORLD_BUDGET);
-    let first = self_intersection_pass(mesh, None, probe);
+    let tris: u64 = mesh.faces.iter().map(|f| f.verts.len().saturating_sub(2) as u64).sum();
+    let stretch = SI_PROBE_WORK_PER_TRI.saturating_mul(tris).min(budget / 2);
+    let first = self_intersection_pass_up_to(mesh, None, probe, stretch);
     if first.0 != OverlapCheck::Unverified || budget <= OVERLAP_WORLD_BUDGET {
         return first;
     }
@@ -7528,7 +7540,35 @@ pub(crate) fn certify_from_operand(prev: &PolyMesh, prev_certified: bool, res: &
     SiVerdict::Clear
 }
 
+/// Whether a self-intersection pass over `tris` should need at most `limit` work, counted as the
+/// pass counts it, judged from the candidates of [`SI_WORK_SAMPLE`] evenly spaced triangles.
+fn si_sample_fits(bvh: &TriBvh, tris: &[Tri], eps: f64, limit: u64) -> bool {
+    let step = (tris.len() / SI_WORK_SAMPLE).max(1);
+    let allowed = limit.saturating_mul(tris.len().div_ceil(step) as u64) / tris.len().max(1) as u64;
+    let mut hits: Vec<u32> = Vec::with_capacity(32);
+    let mut work: u64 = 0;
+    for t in tris.iter().step_by(step) {
+        bvh.query_aabb(&t.aabb, eps, &mut hits);
+        work = work.saturating_add(hits.len() as u64 + 1);
+        if work > allowed {
+            return false;
+        }
+    }
+    true
+}
+
 fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64) -> (OverlapCheck, Option<Vec3>) {
+    self_intersection_pass_up_to(mesh, frame, budget, budget)
+}
+
+/// [`self_intersection_pass`] that may spend up to `stretch` instead of `budget` when
+/// [`si_sample_fits`] says it will finish within it.
+fn self_intersection_pass_up_to(
+    mesh: &PolyMesh,
+    frame: Option<[Vec3; 3]>,
+    budget: u64,
+    stretch: u64,
+) -> (OverlapCheck, Option<Vec3>) {
     let mut work: u64 = 0;
     if mesh.faces.len() < 2 {
         return (OverlapCheck::Clear, None);
@@ -7565,6 +7605,7 @@ fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64
         return (OverlapCheck::Clear, None);
     }
     let bvh = TriBvh::build(&tris);
+    let budget = if stretch > budget && si_sample_fits(&bvh, &tris, aabb_eps, stretch) { stretch } else { budget };
     let mut hits: Vec<u32> = Vec::with_capacity(32);
 
     for i in 0..nt {
@@ -7654,6 +7695,45 @@ mod tests {
         assert_eq!(nudge_distance(&a, &b, Some((10.0, Vec3::ZERO))), Some(50.0));
         b.verts[0].x = f64::NAN;
         assert_eq!(nudge_distance(&a, &b, None), None);
+    }
+
+    #[test]
+    fn self_intersection_world_pass_runs_past_the_probe_only_when_the_sample_fits() {
+        let sample = |m: &PolyMesh| {
+            let tris: Vec<Tri> = (0..m.faces.len())
+                .flat_map(|fi| m.triangulate_face(fi))
+                .filter_map(|[a, b, c]| Tri::from_verts_rel(m.verts[a], m.verts[b], m.verts[c]))
+                .collect();
+            let limit = SI_PROBE_WORK_PER_TRI * tris.len() as u64;
+            si_sample_fits(&TriBvh::build(&tris), &tris, SI_AABB_EPS, limit)
+        };
+        // 30 separate spheres need more than the probe in every frame, and about 29 pairs per triangle.
+        let mut row = PolyMesh::new();
+        for i in 0..30 {
+            let mut s = crate::primitives::make_sphere(1.0, 96, 48, 0);
+            s.verts.iter_mut().for_each(|v| v.x += 3.0 * i as f64);
+            row.append_mesh(&s);
+        }
+        assert_eq!(self_intersection_pass(&row, None, OVERLAP_WORLD_BUDGET).0, OverlapCheck::Unverified);
+        assert!(sample(&row));
+        let stretch = SI_PROBE_WORK_PER_TRI * 30 * 96 * 47 * 2;
+        assert_eq!(self_intersection_pass_up_to(&row, None, OVERLAP_WORLD_BUDGET, stretch).0, OverlapCheck::Clear);
+        // Long thin fins at +45 and -45 degrees defeat world-axis boxes: the sample says so, and the
+        // pass stops at the probe as before, leaving the work to the rotated frames.
+        let mut fins = PolyMesh::new();
+        for k in 0..20_000 {
+            let (c, w) = (k as f64 * 2.5e-4, 5e-5);
+            for (y0, y1, z) in [(0.0, 10.0, 0.0), (10.0, 0.0, 1.0)] {
+                let base = fins.verts.len();
+                for p in [(c, y0, z), (c + w, y0, z), (c + 10.0, y1, z), (c, y0, z + w)] {
+                    fins.add_vert(Vec3::new(p.0, p.1, p.2));
+                }
+                for t in [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]] {
+                    fins.add_face(vec![base + t[0], base + t[1], base + t[2]], 0, None);
+                }
+            }
+        }
+        assert!(!sample(&fins));
     }
 
     #[test]
