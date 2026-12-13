@@ -311,6 +311,51 @@ Contributions are welcome! Start here:
 
 ---
 
+## Contributors
+
+Thanks to everyone who has contributed to Sculta.
+
+<p>
+  <a href="https://github.com/wrong-nebula"><img src="https://avatars.githubusercontent.com/u/263823322?v=4&amp;s=96" width="48" height="48" alt="wrong-nebula"></a>
+  <a href="https://github.com/TryWorld2026"><img src="https://avatars.githubusercontent.com/u/221664447?v=4&amp;s=96" width="48" height="48" alt="TryWorld2026"></a>
+  <a href="https://github.com/tupizz"><img src="https://avatars.githubusercontent.com/u/15824865?v=4&amp;s=96" width="48" height="48" alt="tupizz"></a>
+  <a href="https://github.com/finalpantasy"><img src="https://avatars.githubusercontent.com/u/289411238?v=4&amp;s=96" width="48" height="48" alt="finalpantasy"></a>
+  <a href="https://github.com/onlinegill"><img src="https://avatars.githubusercontent.com/u/1947686?v=4&amp;s=96" width="48" height="48" alt="onlinegill"></a>
+  <a href="https://github.com/cykaan"><img src="https://avatars.githubusercontent.com/u/356963204?v=4&amp;s=96" width="48" height="48" alt="cykaan"></a>
+  <a href="https://github.com/AlpTalhaYazar"><img src="https://avatars.githubusercontent.com/u/89080716?v=4&amp;s=96" width="48" height="48" alt="AlpTalhaYazar"></a>
+  <a href="https://github.com/shiaho777"><img src="https://avatars.githubusercontent.com/u/222622008?v=4&amp;s=96" width="48" height="48" alt="shiaho777"></a>
+  <a href="https://github.com/capncoconut"><img src="https://avatars.githubusercontent.com/u/709715?v=4&amp;s=96" width="48" height="48" alt="capncoconut"></a>
+  <a href="https://github.com/gluneau"><img src="https://avatars.githubusercontent.com/u/2903505?v=4&amp;s=96" width="48" height="48" alt="gluneau"></a>
+  <a href="https://github.com/oliverknight2"><img src="https://avatars.githubusercontent.com/u/84297975?v=4&amp;s=96" width="48" height="48" alt="oliverknight2"></a>
+  <a href="https://github.com/pnooyen"><img src="https://avatars.githubusercontent.com/u/69084017?v=4&amp;s=96" width="48" height="48" alt="pnooyen"></a>
+  <a href="https://github.com/morelandjo"><img src="https://avatars.githubusercontent.com/u/11637260?v=4&amp;s=96" width="48" height="48" alt="morelandjo"></a>
+  <a href="https://github.com/ShuaixinHuang"><img src="https://avatars.githubusercontent.com/u/197200901?v=4&amp;s=96" width="48" height="48" alt="ShuaixinHuang"></a>
+  <a href="https://github.com/mpelka"><img src="https://avatars.githubusercontent.com/u/380033?v=4&amp;s=96" width="48" height="48" alt="mpelka"></a>
+  <a href="https://github.com/claude"><img src="https://avatars.githubusercontent.com/u/81847?v=4&amp;s=96" width="48" height="48" alt="claude"></a>
+  <a href="https://github.com/milnet01"><img src="https://avatars.githubusercontent.com/u/240948829?v=4&amp;s=96" width="48" height="48" alt="milnet01"></a>
+  <a href="https://github.com/zy19940510"><img src="https://avatars.githubusercontent.com/u/28186028?v=4&amp;s=96" width="48" height="48" alt="zy19940510"></a>
+  <a href="https://github.com/zhangkom"><img src="https://avatars.githubusercontent.com/u/15842542?v=4&amp;s=96" width="48" height="48" alt="zhangkom"></a>
+  <a href="https://github.com/ryanmirjalili09-dot"><img src="https://avatars.githubusercontent.com/u/291407304?v=4&amp;s=96" width="48" height="48" alt="ryanmirjalili09-dot"></a>
+  <a href="https://github.com/nickfast2025"><img src="https://avatars.githubusercontent.com/u/195107567?v=4&amp;s=96" width="48" height="48" alt="nickfast2025"></a>
+  <a href="https://github.com/HEOJUNFO"><img src="https://avatars.githubusercontent.com/u/100739943?v=4&amp;s=96" width="48" height="48" alt="HEOJUNFO"></a>
+  <a href="https://github.com/deep3390"><img src="https://avatars.githubusercontent.com/u/203263759?v=4&amp;s=96" width="48" height="48" alt="deep3390"></a>
+  <a href="https://github.com/Komorebi-GZM"><img src="https://avatars.githubusercontent.com/u/182709820?v=4&amp;s=96" width="48" height="48" alt="Komorebi-GZM"></a>
+  <a href="https://github.com/chenxiaokeng666-prog"><img src="https://avatars.githubusercontent.com/u/285746894?v=4&amp;s=96" width="48" height="48" alt="chenxiaokeng666-prog"></a>
+  <a href="https://github.com/HankGrimm"><img src="https://avatars.githubusercontent.com/u/87528983?v=4&amp;s=96" width="48" height="48" alt="HankGrimm"></a>
+  <a href="https://github.com/farisbasha"><img src="https://avatars.githubusercontent.com/u/72191505?v=4&amp;s=96" width="48" height="48" alt="farisbasha"></a>
+  <a href="https://github.com/ege-arhan"><img src="https://avatars.githubusercontent.com/u/68082325?v=4&amp;s=96" width="48" height="48" alt="ege-arhan"></a>
+  <a href="https://github.com/Edson-Edwin"><img src="https://avatars.githubusercontent.com/u/226702932?v=4&amp;s=96" width="48" height="48" alt="Edson-Edwin"></a>
+  <a href="https://github.com/DeadInternetStudios"><img src="https://avatars.githubusercontent.com/u/132347856?v=4&amp;s=96" width="48" height="48" alt="DeadInternetStudios"></a>
+  <a href="https://github.com/cursoragent"><img src="https://avatars.githubusercontent.com/u/199161495?v=4&amp;s=96" width="48" height="48" alt="cursoragent"></a>
+  <a href="https://github.com/thebestbradley"><img src="https://avatars.githubusercontent.com/u/7841491?v=4&amp;s=96" width="48" height="48" alt="thebestbradley"></a>
+  <a href="https://github.com/arcman7"><img src="https://avatars.githubusercontent.com/u/9598327?v=4&amp;s=96" width="48" height="48" alt="arcman7"></a>
+  <a href="https://github.com/Alex9001"><img src="https://avatars.githubusercontent.com/u/2770710?v=4&amp;s=96" width="48" height="48" alt="Alex9001"></a>
+</p>
+
+[View contributors on GitHub](https://github.com/wrong-nebula/sculta/graphs/contributors)
+
+---
+
 ## License
 
 GNU General Public License v3.0 or later (`GPL-3.0-or-later`) — see [`LICENSE`](LICENSE).
