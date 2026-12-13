@@ -338,10 +338,23 @@ pub fn bevel_edges_with_warning(
     segments: usize,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
+    bevel_edges_budgeted(mesh, sel, width, segments, op_id, 0)
+}
+
+/// [`bevel_edges_with_warning`] with a face budget: when `max_faces > 0`, a general-path bevel
+/// whose estimated output exceeds it is refused before any of that output is built.
+pub fn bevel_edges_budgeted(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    width: f64,
+    segments: usize,
+    op_id: u32,
+    max_faces: usize,
+) -> Result<(PolyMesh, Option<String>), String> {
     if !width.is_finite() || width <= 0.0 {
         return Err(format!("bevel: width must be finite and > 0 (got {width})"));
     }
-    let (out, warning) = bevel_edges_unchecked(mesh, sel, width, segments, op_id)?;
+    let (out, warning) = bevel_edges_unchecked(mesh, sel, width, segments, op_id, max_faces)?;
     // Never trade a closed solid for an open or non-manifold one. When the edges leave
     // almost no room (the width collapses to ~0), the chamfer can tear the surface instead.
     let before = crate::invariants::MeshInvariants::compute(mesh);
@@ -393,6 +406,7 @@ fn bevel_edges_unchecked(
     width: f64,
     segments: usize,
     op_id: u32,
+    max_faces: usize,
 ) -> Result<(PolyMesh, Option<String>), String> {
     if width <= 1e-7 {
         return Ok((mesh.clone(), None));
@@ -461,6 +475,15 @@ fn bevel_edges_unchecked(
     }
 
     // General path: chamfer/fillet arbitrary selected edges via vertex-split, rational conic rails & corner patches
+    if max_faces > 0 {
+        let est_faces = bevel_general_face_estimate(mesh, &edges, segments);
+        if est_faces > max_faces {
+            return Err(format!(
+                "bevel: segs={segments} on {} edges would produce ~{est_faces} faces, exceeding max_faces_per_part ({max_faces})",
+                edges.len()
+            ));
+        }
+    }
     let (out, clamped_w, fell_back) =
         bevel_general_polyhedron_multi(mesh, &edges, width, segments, op_id)?;
     if fell_back {
@@ -1941,6 +1964,30 @@ impl FilletRails {
     }
 }
 
+/// Face count `bevel_general_polyhedron` emits on a manifold mesh, without building it: the input
+/// faces, `segments` strip quads per selected edge, and a corner patch (`segments^2` triangles per
+/// sector, one sector at a 3-edge corner) wherever three or more selected edges meet.
+fn bevel_general_face_estimate(
+    mesh: &PolyMesh,
+    selected_edges: &[(usize, usize)],
+    segments: usize,
+) -> usize {
+    let mut degree = vec![0usize; mesh.verts.len()];
+    for &(u, v) in selected_edges {
+        degree[u] += 1;
+        degree[v] += 1;
+    }
+    let patch = segments.saturating_mul(segments);
+    let corners = degree.iter().filter(|&&m| m >= 3).fold(0usize, |acc, &m| {
+        let sectors = if segments == 1 || m == 3 { 1 } else { m };
+        acc.saturating_add(sectors.saturating_mul(patch))
+    });
+    mesh.faces
+        .len()
+        .saturating_add(selected_edges.len().saturating_mul(segments))
+        .saturating_add(corners)
+}
+
 /// Multi-segment general polyhedral fillet wrapper: runs `bevel_general_polyhedron` at `segments`,
 /// automatically falling back to `segments = 1` if a tight non-convex junction pinches.
 fn bevel_general_polyhedron_multi(
@@ -2592,6 +2639,17 @@ fn bevel_general_polyhedron(
         }
     }
     Ok((out, min_clamped_w))
+}
+
+/// Face count Catmull-Clark subdivision yields after `levels` iterations (clamped to 4, like the
+/// subdivision itself), without subdividing: one quad per face corner, then four per quad.
+pub fn subsurf_face_estimate(mesh: &PolyMesh, levels: usize) -> usize {
+    let levels = levels.min(4);
+    if levels == 0 {
+        return mesh.faces.len();
+    }
+    let corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
+    corners.saturating_mul(4usize.saturating_pow((levels - 1) as u32))
 }
 
 /// Exact Catmull-Clark subdivision (`levels` iterations) on closed manifold polyhedral meshes.

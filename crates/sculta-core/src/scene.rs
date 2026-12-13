@@ -2071,9 +2071,11 @@ impl Scene {
     ) -> Result<MeshInvariants, SceneError> {
         let m = Arc::clone(self.get_part(target)?);
         let op = self.next_op();
-        let ((res, warn), events) =
-            with_tool_nudge_report(|| ops::bevel_edges_with_warning(&m, sel, width, segments, op))
-                .map_err(SceneError::OpFailed)?;
+        let budget = self.max_faces_per_part;
+        let ((res, warn), events) = with_tool_nudge_report(|| {
+            ops::bevel_edges_budgeted(&m, sel, width, segments, op, budget)
+        })
+        .map_err(SceneError::OpFailed)?;
         let inv = self.set_reported_part(target, res, None, &events)?;
         if let Some(msg) = warn {
             self.push_warning(msg);
@@ -2083,6 +2085,13 @@ impl Scene {
 
     pub fn subsurf(&mut self, target: &str, levels: usize) -> Result<MeshInvariants, SceneError> {
         let m = Arc::clone(self.get_part(target)?);
+        let est_faces = ops::subsurf_face_estimate(&m, levels);
+        if self.max_faces_per_part > 0 && est_faces > self.max_faces_per_part {
+            return Err(SceneError::OpFailed(format!(
+                "subsurf({levels}) would produce ~{est_faces} faces, exceeding max_faces_per_part ({})",
+                self.max_faces_per_part
+            )));
+        }
         let op = self.next_op();
         if levels > 4 {
             self.push_warning(format!(

@@ -3503,8 +3503,9 @@ impl<'a> Parser<'a> {
                         .unwrap_or(1.0),
                     &ctx,
                 )?;
+                let budget = self.scene.max_faces_per_part;
                 let (out, warn) =
-                    sculta_core::ops::bevel_edges_with_warning(&mesh, &sel, w, segs, op_id)
+                    sculta_core::ops::bevel_edges_budgeted(&mesh, &sel, w, segs, op_id, budget)
                         .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(msg) = warn {
                     let loc = match self.current_target.as_deref() {
@@ -3598,9 +3599,7 @@ impl<'a> Parser<'a> {
                 };
                 let eff_lv = lv.min(4);
                 if self.scene.max_faces_per_part > 0 && eff_lv > 0 {
-                    let corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
-                    let est_faces =
-                        corners.saturating_mul(4usize.saturating_pow((eff_lv - 1) as u32));
+                    let est_faces = sculta_core::ops::subsurf_face_estimate(&mesh, eff_lv);
                     if est_faces > self.scene.max_faces_per_part {
                         return Err(format!(
                             "{ctx}: subsurf({lv}) would produce ~{est_faces} faces, exceeding max_faces_per_part ({})",

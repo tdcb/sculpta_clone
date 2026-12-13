@@ -373,6 +373,51 @@ fn remove_part_keeps_last_modified_on_remaining_part_and_step_triangulates_nonpl
 }
 
 #[test]
+fn oversized_subdiv_and_bevel_are_refused_before_the_mesh_is_built() {
+    // The refusal has to come from the up-front estimate, not from the built part being rejected.
+    let refused = |dialect: Dialect, src: &str| {
+        let mut s = Scene::new();
+        s.max_faces_per_part = 500;
+        let err = eval_script(&mut s, dialect, src).expect_err(src);
+        assert!(err.contains("would produce") && err.contains("max_faces_per_part (500)"), "{src}: {err}");
+    };
+    refused(Dialect::Compact, "new a box 1 1 1\nsubdiv a 4");
+    refused(Dialect::Compact, "new a sph 1 12\nbev a all 0.001 8");
+    refused(Dialect::Pipe, "a = sphere(1, segs=16, rings=8) | bevel(all, 0.001, segs=8)");
+
+    // Default budget: the second subdiv would need ~393k faces and is refused without building them.
+    let mut s = Scene::new();
+    s.set_part("a", make_box(1.0, 1.0, 1.0, 1)).unwrap();
+    s.subsurf("a", 4).unwrap();
+    let t0 = Instant::now();
+    let err = s.subsurf("a", 4).expect_err("over budget").to_string();
+    assert!(err.contains("would produce ~393216 faces"), "{err}");
+    assert!(t0.elapsed().as_secs_f64() < 1.0);
+    assert_eq!(s.get_part("a").unwrap().faces.len(), 1536, "a refused subdiv leaves the part as it was");
+}
+
+#[test]
+fn bevel_face_estimate_matches_the_built_mesh() {
+    // A budget equal to the real output must pass and one face fewer must be refused, so the
+    // estimate neither lets oversized bevels through nor refuses ones that fit.
+    for (src, sel) in [("box 2 2 2", "all"), ("sph 1 12", "all"), ("cyl 1 2 12", "vert")] {
+        for segs in [1, 3] {
+            let script = format!("new a {src}\nbev a {sel} 0.05 {segs}");
+            let mut s = Scene::new();
+            eval_script(&mut s, Dialect::Compact, &script).expect(&script);
+            let faces = s.get_part("a").unwrap().faces.len();
+
+            let mut fits = Scene::new();
+            fits.max_faces_per_part = faces;
+            eval_script(&mut fits, Dialect::Compact, &script).expect(&script);
+            let mut over = Scene::new();
+            over.max_faces_per_part = faces - 1;
+            assert!(eval_script(&mut over, Dialect::Compact, &script).is_err(), "{script}");
+        }
+    }
+}
+
+#[test]
 fn issue_83_subsurf_levels_and_bevel_width_emit_clamp_warnings() {
     // 1. subsurf(levels > 4) warns; levels <= 4 does not
     let mut s_ok = Scene::new();
