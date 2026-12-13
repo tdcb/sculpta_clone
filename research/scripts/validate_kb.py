@@ -53,7 +53,13 @@ SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 def is_valid_http_url(url: str) -> bool:
     if not isinstance(url, str) or not STRICT_URL_RE.match(url):
         return False
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        if not parsed.hostname:
+            return False
+        _ = parsed.port  # Also validate non-numeric and out-of-range ports.
+    except ValueError:
+        return False
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc) and not any(c.isspace() for c in url)
 
 
@@ -301,19 +307,24 @@ def run_validation(
 
         validator, eng = make_validator(schemas[sname], stdlib_only=stdlib_only)
         engine_used = eng
-        lines = [ln for ln in cpath.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        corpus_counts[domain_key] = len(lines)
-        if len(lines) < expected_min:
-            stage2_errs.append(f"{cpath.name}: expected >= {expected_min} records, got {len(lines)}")
+        lines = cpath.read_text(encoding="utf-8").splitlines()
+        corpus_counts[domain_key] = count = sum(bool(line.strip()) for line in lines)
+        if count < expected_min:
+            stage2_errs.append(f"{cpath.name}: expected >= {expected_min} records, got {count}")
 
         local_ids: set[str] = set()
         for lineno, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError as exc:
                 stage2_errs.append(f"{cpath.name}:{lineno}: invalid JSON ({exc})")
                 continue
 
+            if not isinstance(rec, dict):
+                stage2_errs.append(f"{cpath.name}:{lineno}: expected a JSON object")
+                continue
             verrs = validate_record(validator, eng, rec)
             for verr in verrs[:5]:
                 stage2_errs.append(f"{cpath.name}:{lineno} ({rec.get('id', '?')}): {verr}")
@@ -336,6 +347,9 @@ def run_validation(
             if empty_paths:
                 stage2_errs.append(f"{cpath.name}:{lineno} ({rid}): whitespace-only strings at {empty_paths[:3]}")
 
+            # Nested containers can have the wrong shape after a schema error.
+            if verrs:
+                continue
             urls_to_check: list[tuple[str, Any]] = []
             if domain_key == "software":
                 urls_to_check.append(("repo_or_primary_url", rec.get("repo_or_primary_url")))
