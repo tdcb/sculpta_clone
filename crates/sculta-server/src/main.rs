@@ -25,6 +25,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MB request cap
 const MAX_HEADER_LINE_BYTES: usize = 16 * 1024; // 16 KB per HTTP request/header line
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(15);
+/// Minimum read window once a worker picks a connection up, however long it sat in the queue.
+const QUEUED_READ_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadLineError {
@@ -475,9 +477,19 @@ fn apply_remaining_deadline(reader: &mut BufReader<TcpStream>, deadline: Instant
     }
 }
 
-fn handle_connection(mut stream: TcpStream, workers: usize) {
-    let deadline = Instant::now() + REQUEST_READ_DEADLINE;
-    let _ = stream.set_read_timeout(Some(REQUEST_READ_DEADLINE));
+/// Handles a connection that never waited in the queue (tests drive the handler directly).
+#[cfg(test)]
+fn handle_connection(stream: TcpStream, workers: usize) {
+    handle_connection_until(stream, workers, Instant::now() + REQUEST_READ_DEADLINE);
+}
+
+/// `deadline` is stamped at accept, so time spent in the worker queue counts against it: a
+/// connection that stayed silent while queued costs a worker `QUEUED_READ_GRACE`, not a whole
+/// `REQUEST_READ_DEADLINE`. A request that was already sent is in the socket buffer and still served.
+fn handle_connection_until(mut stream: TcpStream, workers: usize, deadline: Instant) {
+    let now = Instant::now();
+    let deadline = deadline.max(now + QUEUED_READ_GRACE);
+    let _ = stream.set_read_timeout(Some(deadline - now));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
 
     let mut reader = BufReader::new(match stream.try_clone() {
@@ -664,13 +676,13 @@ fn main() {
     eprintln!("sculta-server {VERSION} listening on http://{} (workers={})", cfg.bind, cfg.workers);
 
     // Bounded worker pool using standard library channels (zero external crates)
-    let (tx, rx) = mpsc::sync_channel::<TcpStream>(cfg.workers * 8);
+    let (tx, rx) = mpsc::sync_channel::<(TcpStream, Instant)>(cfg.workers * 8);
     let rx = Arc::new(Mutex::new(rx));
     let n_workers = cfg.workers;
     for _ in 0..n_workers {
         let r = Arc::clone(&rx);
         thread::spawn(move || loop {
-            let conn = {
+            let (conn, deadline) = {
                 let guard = match r.lock() {
                     Ok(g) => g,
                     Err(_) => break,
@@ -680,7 +692,7 @@ fn main() {
                     Err(_) => break,
                 }
             };
-            let _ = catch_unwind(AssertUnwindSafe(|| handle_connection(conn, n_workers)));
+            let _ = catch_unwind(AssertUnwindSafe(|| handle_connection_until(conn, n_workers, deadline)));
         });
     }
     // Drop main's copy of rx so Disconnected fires if all workers ever exit.
@@ -688,10 +700,10 @@ fn main() {
 
     for incoming in listener.incoming() {
         match incoming {
-            Ok(stream) => match tx.try_send(stream) {
+            Ok(stream) => match tx.try_send((stream, Instant::now() + REQUEST_READ_DEADLINE)) {
                 Ok(()) => {}
-                Err(mpsc::TrySendError::Full(s)) => send_503(s, "worker queue saturated"),
-                Err(mpsc::TrySendError::Disconnected(s)) => send_503(s, "worker pool unavailable"),
+                Err(mpsc::TrySendError::Full((s, _))) => send_503(s, "worker queue saturated"),
+                Err(mpsc::TrySendError::Disconnected((s, _))) => send_503(s, "worker pool unavailable"),
             },
             Err(e) => {
                 eprintln!("WARN: accept failed: {e}");
@@ -752,6 +764,42 @@ mod tests {
 
         let mut r2 = BufReader::new(Cursor::new(b"\xff\xfe\n"));
         assert_eq!(read_line_limited(&mut r2, &mut line, 32), Err(ReadLineError::InvalidUtf8));
+    }
+
+    #[test]
+    fn queued_connection_read_deadline_counts_from_accept() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        // Both connections reach the worker with their accept-time deadline already spent in the queue.
+        let srv = thread::spawn(move || {
+            let mut took = Vec::new();
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let expired = Instant::now();
+                handle_connection_until(stream, 2, expired);
+                took.push(expired.elapsed());
+            }
+            took
+        });
+
+        // 1. Silent while queued -> 408 after the short grace, not a fresh REQUEST_READ_DEADLINE.
+        let mut c1 = TcpStream::connect(addr).unwrap();
+        c1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut resp1 = String::new();
+        c1.read_to_string(&mut resp1).unwrap();
+        assert!(resp1.starts_with("HTTP/1.1 408 Request Timeout\r\n"), "got: {resp1}");
+
+        // 2. Request already sent while queued -> still served.
+        let mut c2 = TcpStream::connect(addr).unwrap();
+        c2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c2.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut resp2 = String::new();
+        c2.read_to_string(&mut resp2).unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 200 OK\r\n"), "got: {resp2}");
+
+        let took = srv.join().unwrap();
+        assert!(took.iter().all(|t| *t < REQUEST_READ_DEADLINE / 4), "queued connection held a worker too long: {took:?}");
     }
 
     #[test]
