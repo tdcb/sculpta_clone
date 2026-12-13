@@ -84,8 +84,10 @@ Prints `sculta <version>` and the `Sculta-Pipe` header.
 Sculta's MCP server exposes **4 tools** (`eval`, `inspect`, `tx`, `export`) in under 800 tokens.
 
 Choose the command matching Step 3:
-- **Path A (npm WASM):** command `"npx"`, args `["-y", "-p", "sculta-3d", "sculta-mcp"]`
-- **Path B (native binary):** command `"/absolute/path/to/sculta-mcp"`, args `[]`
+- **Path A (npm WASM):** command `"npx"`, args `["-y", "-p", "sculta-3d", "sculta-mcp", "--root", "<project dir>"]`
+- **Path B (native binary):** command `"/absolute/path/to/sculta-mcp"`, args `["--root", "<project dir>"]`
+
+Use the folder the person works in as `<project dir>` (ask if unsure). `--root` limits `load()`, `export` and `eval(out=[...])` to that folder (repeatable; or `SCULTA_MCP_ROOT=DIR[:DIR]`). It needs `sculta-3d` 0.4.7+ or a native build from `main`; 0.4.6 ignores the flag.
 
 Before editing any config file, show the exact snippet to the person and wait for approval:
 
@@ -95,20 +97,20 @@ Before editing any config file, show the exact snippet to the person and wait fo
     "mcpServers": {
       "sculta": {
         "command": "npx",
-        "args": ["-y", "-p", "sculta-3d", "sculta-mcp"]
+        "args": ["-y", "-p", "sculta-3d", "sculta-mcp", "--root", "/absolute/path/to/your/project"]
       }
     }
   }
   ```
 - **Claude Code CLI** (ask before running):
   ```sh
-  claude mcp add sculta -- npx -y -p sculta-3d sculta-mcp
+  claude mcp add sculta -- npx -y -p sculta-3d sculta-mcp --root "$PWD"
   ```
 - **Codex (`~/.codex/config.toml`)** (ask before editing):
   ```toml
   [mcp_servers.sculta]
   command = "npx"
-  args = ["-y", "-p", "sculta-3d", "sculta-mcp"]
+  args = ["-y", "-p", "sculta-3d", "sculta-mcp", "--root", "/absolute/path/to/your/project"]
   ```
 
 **Check:** Probe the MCP stdio server directly without touching the person's IDE (replace `npx -y -p sculta-3d sculta-mcp` with the native `sculta-mcp` path for Path B):

@@ -19,11 +19,13 @@ Add to your MCP client config (Claude Code, Cursor, Codex, Antigravity, etc.) â€
   "mcpServers": {
     "sculta": {
       "command": "npx",
-      "args": ["-y", "-p", "sculta-3d", "sculta-mcp"]
+      "args": ["-y", "-p", "sculta-3d", "sculta-mcp", "--root", "/absolute/path/to/your/project"]
     }
   }
 }
 ```
+
+`--root` limits `load()`, `export` and `eval(out=[...])` to that folder (repeatable; or `SCULTA_MCP_ROOT=DIR[:DIR]`). It needs `sculta-3d` 0.4.7+ or a native build from `main`; 0.4.6 ignores the flag.
 
 > Also see [`docs/agent-setup.md`](docs/agent-setup.md) for an agent-driven interactive setup runbook and [`SKILL.md`](SKILL.md) for a compact, drop-in Agent Skill file ready for LLM skill loaders.
 

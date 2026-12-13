@@ -20,11 +20,12 @@ Connect `sculta-mcp` (native binary) or `npx -y -p sculta-3d sculta-mcp` (zero-i
   "mcpServers": {
     "sculta": {
       "command": "npx",
-      "args": ["-y", "-p", "sculta-3d", "sculta-mcp"]
+      "args": ["-y", "-p", "sculta-3d", "sculta-mcp", "--root", "/absolute/path/to/your/project"]
     }
   }
 }
 ```
+`--root` limits `load()`, `export` and `eval(out=[...])` to that folder (repeatable; or `SCULTA_MCP_ROOT=DIR[:DIR]`). It needs `sculta-3d` 0.4.7+ or a native build from `main`; 0.4.6 ignores the flag.
 Exposed tools (4 tools, 900 `o200k` tokens total, Native = WASM parity; optional `--log <path>` JSONL session journal):
 - `eval` — Run transactional `Sculta-Pipe` code (`strict: true` auto-rolls back any non-manifold result) and return a delta-first spatial diff (`WT`, `NM`, `g`, `vol`, `bbox`, `size`, tags; collapses unchanged healthy parts on >2-part edits and reports `sync:` staleness when prior renders/exports are outdated). Pass `out: ["preview.png", "scene.glb"]` (plus `scene`, `size`, `view`) to build, render, and export in **1 turn**.
 - `inspect` — Read scene invariants without mutating state, drill into one part (`part: "name"`), run deterministic craftsmanship lint + pairwise contact graph (`lint: true`), or load domain specs (`topic: "deform"|"curves"|"uv"|"remesh"|"scene"`).
