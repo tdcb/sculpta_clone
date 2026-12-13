@@ -113,6 +113,7 @@ Binary built with `cargo build --profile static-release -p sculta-server` (exclu
 | --- | --- | --- |
 | Host filesystem access | `scene.allow_fs_import = false` (assets via base64 only) | `422 Unprocessable Entity` |
 | Max statements per request | `scene.max_statements = 1_024` | `422 Unprocessable Entity` |
+| Max faces per scene (all parts and instances) | `scene.max_total_faces = 500_000` | `422 Unprocessable Entity` |
 | Max request body size | `MAX_BODY_BYTES = 16 MiB` (`16 * 1024 * 1024`) | `413 Payload Too Large` |
 | Max header line / header count | `16 KiB` per line, `128` lines, `64` unique headers | `431 Request Header Fields Too Large` |
 | Chunked request bodies | Rejected (`Content-Length` required) | `501 Not Implemented` |

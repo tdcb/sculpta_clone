@@ -2,7 +2,7 @@
 
 Use this guide to run Sculta as a headless HTTP microservice (`sculta-server`), deploy the `FROM scratch` container to cloud providers (AWS, Cloudflare Containers, Google Cloud Run, Fly.io), or package static Linux `musl` binaries for AWS Lambda and air-gapped sandboxes.
 
-`sculta-server` is excluded from Cargo's `default-members` so core CLI/MCP builds stay minimal. It disables host filesystem access (`allow_fs_import = false`), caps script size (`max_statements = 1024`), enforces a `16 MiB` body limit, and processes jobs across a bounded worker pool.
+`sculta-server` is excluded from Cargo's `default-members` so core CLI/MCP builds stay minimal. It disables host filesystem access (`allow_fs_import = false`), caps script size (`max_statements = 1024`) and total scene size (`max_total_faces = 500000`, summed over all parts and instances), enforces a `16 MiB` body limit, and processes jobs across a bounded worker pool.
 
 ## Option A: Build and run `sculta-server` natively with Cargo
 

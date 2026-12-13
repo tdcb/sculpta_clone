@@ -219,6 +219,8 @@ pub struct Scene {
     /// Boxed to keep `Scene` compact in enums (`LoadedGeometry` / `LoadedCadInput`).
     fs_import_roots: Option<Box<[std::path::PathBuf]>>,
     pub max_faces_per_part: usize,
+    /// Budget for faces summed over all parts and placed instances (`0` = unlimited, the default).
+    pub max_total_faces: usize,
     pub max_statements: usize,
     pub assets: BTreeMap<String, Vec<u8>>,
     pub query_notes: Vec<String>,
@@ -229,6 +231,11 @@ impl Default for Scene {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Faces an instance set contributes to the scene: its shared prototype once per placement.
+fn instance_set_faces(set: &[SceneInstance]) -> usize {
+    set.first().map_or(0, |i| i.mesh.faces.len().saturating_mul(set.len()))
 }
 
 fn observed_volume_delta(previous: f64, current: f64) -> f64 {
@@ -265,6 +272,7 @@ impl Scene {
             fs_import_root: None,
             fs_import_roots: None,
             max_faces_per_part: 200_000,
+            max_total_faces: 0,
             max_statements: 4_096,
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
@@ -1030,6 +1038,7 @@ impl Scene {
         out.part_order.extend_from_slice(&self.part_order);
         out.strict_manifold = self.strict_manifold;
         out.max_faces_per_part = self.max_faces_per_part;
+        out.max_total_faces = self.max_total_faces;
         out
     }
 
@@ -1475,6 +1484,25 @@ impl Scene {
         (members.get(index)?.name == name).then_some(set.as_str())
     }
 
+    /// Reject a commit under `name` that swaps `replaced` faces for `added` faces when the scene
+    /// would then exceed `max_total_faces`.
+    fn check_total_faces(&self, name: &str, replaced: usize, added: usize) -> Result<(), SceneError> {
+        if self.max_total_faces == 0 {
+            return Ok(());
+        }
+        let parts = self.parts.values().map(|p| p.mesh.faces.len());
+        let instances = self.instances.values().map(|l| instance_set_faces(l));
+        let current = parts.chain(instances).fold(0usize, usize::saturating_add);
+        let total = current.saturating_sub(replaced).saturating_add(added);
+        if total > self.max_total_faces {
+            return Err(SceneError::OpFailed(format!(
+                "'{name}' brings the scene to {total} faces, exceeding total safety budget ({})",
+                self.max_total_faces
+            )));
+        }
+        Ok(())
+    }
+
     pub fn set_part(&mut self, name: impl Into<String>, mesh: PolyMesh) -> Result<MeshInvariants, SceneError> {
         self.set_part_certified(name, mesh, None)
     }
@@ -1503,6 +1531,8 @@ impl Scene {
                 self.max_faces_per_part
             )));
         }
+        let replaced = self.parts.get(&name).map_or(0, |p| p.mesh.faces.len());
+        self.check_total_faces(&name, replaced, mesh.faces.len())?;
         let mut certs_stamped = known_certs.is_none();
         // One fingerprint pass (or zero when `known_certs` is supplied) answers both certificates.
         let (mut si_ok, mut manifold_ok) = known_certs.unwrap_or_else(|| mesh.certificates());
@@ -1764,6 +1794,9 @@ impl Scene {
                 self.max_faces_per_part
             )));
         }
+        let replaced = self.instances.get(&name).map_or(0, |l| instance_set_faces(l));
+        let added = proto.faces.len().saturating_mul(transforms.len());
+        self.check_total_faces(&name, replaced, added)?;
         let mut inv = MeshInvariants::compute(&proto);
         if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
             proto.flip_winding();

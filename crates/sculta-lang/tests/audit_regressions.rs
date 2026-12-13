@@ -155,6 +155,33 @@ fn mid_expression_max_faces_enforced_on_subsurf_and_array() {
 }
 
 #[test]
+fn total_face_budget_caps_the_sum_across_parts_and_rolls_back() {
+    use sculta_core::instancing::Trs;
+
+    let mut s = Scene::new();
+    s.strict_manifold = true;
+    s.max_total_faces = 20;
+    eval_script(&mut s, Dialect::Pipe, "a = box(1,1,1)\nb = box(1,1,1, at=(3,0,0))").expect("12 faces fit");
+    // Replacing a part swaps its faces instead of counting them twice.
+    eval_script(&mut s, Dialect::Pipe, "a = box(2,2,2)\nb = box(1,1,1, at=(4,0,0))").expect("still 12 faces");
+
+    // Each part is far below max_faces_per_part; only their sum exceeds the scene budget.
+    let err = eval_script(&mut s, Dialect::Pipe, "c = box(1,1,1, at=(8,0,0))\nd = box(1,1,1, at=(12,0,0))")
+        .expect_err("24 faces exceed the budget");
+    assert!(err.contains("24 faces") && err.contains("total safety budget (20)"), "{err}");
+    assert_eq!(s.part_names(), ["a", "b"], "the failed script must roll back 'c' as well");
+
+    // Placed instances count once per placement.
+    let at = |n: usize| vec![Trs::from_translation(Vec3::new(0.0, 5.0, 0.0)); n];
+    assert!(s.add_instances("i", make_box(1.0, 1.0, 1.0, 1), at(2), None).is_err());
+    s.add_instances("i", make_box(1.0, 1.0, 1.0, 1), at(1), None).expect("18 faces fit");
+    assert!(s.set_part("e", make_box(1.0, 1.0, 1.0, 1)).is_err());
+
+    s.max_total_faces = 0;
+    s.set_part("e", make_box(1.0, 1.0, 1.0, 1)).expect("0 disables the budget");
+}
+
+#[test]
 fn clearance_micro_scale_disjoint_boxes_not_false_positive() {
     let a = make_box(1e-4, 1e-4, 1e-4, 1);
     let mut b = make_box(1e-4, 1e-4, 1e-4, 2);

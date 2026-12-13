@@ -253,6 +253,7 @@ fn handle_eval(body: &[u8]) -> HttpResponse {
     }
     scene.allow_fs_import = false; // Zero host filesystem access in multi-tenant server!
     scene.max_statements = 1_024;
+    scene.max_total_faces = 500_000;
 
     // Attach any uploaded in-memory base64 assets (for `load("item.glb")` inside scripts)
     if let Some(assets) = req.get("assets").and_then(|v| v.as_object()) {
@@ -777,6 +778,16 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn eval_rejects_scripts_whose_parts_together_exceed_the_scene_face_budget() {
+        // Each part has 72,960 faces, well under the 200,000 per-part budget.
+        let code: String = (0..7).map(|i| format!("p{i} = sphere(1,segs=96,rings=48) | subsurf(2)\n")).collect();
+        let resp = handle_eval(json!({ "code": code, "strict": false }).to_string().as_bytes());
+        assert_eq!(resp.status, 422);
+        let body = String::from_utf8_lossy(&resp.body);
+        assert!(body.contains("510720 faces, exceeding total safety budget (500000)"), "{body}");
     }
 
     #[test]
