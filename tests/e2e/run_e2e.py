@@ -231,9 +231,10 @@ def run_live_tests(
                 if verbose:
                     print(tb)
 
-    ok = (failed == 0) and (allow_unbuilt or skipped == 0)
+    ok = bool(selected) and (failed == 0) and (allow_unbuilt or skipped == 0)
     return {
         "mode": "live",
+        **({} if selected else {"error": "No tests matched the selected tier and filter."}),
         "ok": ok,
         "allow_unbuilt": allow_unbuilt,
         "summary": {
@@ -295,6 +296,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         print(json.dumps(report, indent=2))
     else:
+        if "error" in report:
+            print(report["error"], file=sys.stderr)
         s = report["summary"]
         print(
             f"E2E {'PASS' if report['ok'] else 'INCOMPLETE/FAIL'}: "
