@@ -387,6 +387,7 @@ class McpClient:
         self._next_id = 1
 
     def __enter__(self) -> "McpClient":
+        self._pending = bytearray()
         self.proc = subprocess.Popen(
             self.cmd,
             cwd=str(self.cwd),
@@ -411,18 +412,34 @@ class McpClient:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=3.0)
+            for stream in (self.proc.stdout, self.proc.stderr):
+                if stream:
+                    stream.close()
 
     def _read_line(self, timeout: float | None = None) -> str | None:
         assert self.proc and self.proc.stdout
         wait = self.timeout if timeout is None else timeout
         fd = self.proc.stdout.fileno()
-        ready, _, _ = select.select([fd], [], [], wait)
-        if not ready:
-            return None
-        line = self.proc.stdout.readline()
-        if line == "":
-            return None
-        return line.rstrip("\r\n")
+        deadline = time.monotonic() + wait
+        # TextIOWrapper can buffer a second reply beyond select()'s view.
+        # Keep partial frames as bytes so even split UTF-8 survives a timeout.
+        while True:
+            end = self._pending.find(b"\n")
+            if end >= 0:
+                line = self._pending[:end]
+                del self._pending[:end + 1]
+                return line.rstrip(b"\r").decode("utf-8")
+            ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
+            if not ready:
+                return None
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                if not self._pending:
+                    return None
+                line = self._pending.decode("utf-8")
+                self._pending.clear()
+                return line
+            self._pending.extend(chunk)
 
     def send_raw(self, raw_line: str, *, expect_response: bool = True, wait: float | None = None) -> Any:
         assert self.proc and self.proc.stdin
