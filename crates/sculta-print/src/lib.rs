@@ -83,7 +83,8 @@ pub type Result<T> = std::result::Result<T, PrintError>;
 #[derive(Debug, Clone)]
 pub enum LoadedGeometry {
     Mesh(PolyMesh),
-    Scene(Scene),
+    // Boxed: `Scene` is ~384 bytes vs ~160 for `PolyMesh` (clippy::large_enum_variant, #357).
+    Scene(Box<Scene>),
 }
 
 #[derive(Debug, Clone)]
@@ -210,7 +211,7 @@ impl LoadedInput {
     pub fn scaled_to_mm(&self, scale_to_mm: f64) -> Self {
         let geometry = match &self.geometry {
             LoadedGeometry::Mesh(m) => LoadedGeometry::Mesh(scale_mesh_to_mm(m, scale_to_mm)),
-            LoadedGeometry::Scene(s) => LoadedGeometry::Scene(scale_scene_to_mm(s, scale_to_mm)),
+            LoadedGeometry::Scene(s) => LoadedGeometry::Scene(Box::new(scale_scene_to_mm(s, scale_to_mm))),
         };
         Self {
             source_label: self.source_label.clone(),
@@ -313,7 +314,7 @@ impl LoadedInput {
                     source_label: self.source_label.clone(),
                     is_sculta_source: self.is_sculta_source,
                     mesh_unit: Some(Unit::Millimeter),
-                    geometry: LoadedGeometry::Scene(oriented_scene),
+                    geometry: LoadedGeometry::Scene(Box::new(oriented_scene)),
                 };
                 Ok((oriented, res))
             }
@@ -377,7 +378,7 @@ pub fn load_sculta_script_with_roots(
         source_label: label.into(),
         is_sculta_source: true,
         mesh_unit: None,
-        geometry: LoadedGeometry::Scene(scene),
+        geometry: LoadedGeometry::Scene(Box::new(scene)),
     })
 }
 

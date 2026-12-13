@@ -63,7 +63,8 @@ pub type Result<T> = std::result::Result<T, CadError>;
 #[derive(Debug, Clone)]
 pub enum LoadedCadInput {
     Mesh(PolyMesh),
-    Scene(Scene),
+    // Boxed: `Scene` is ~384 bytes vs ~160 for `PolyMesh` (clippy::large_enum_variant, #357).
+    Scene(Box<Scene>),
 }
 
 /// Load a `.sculta`, `.step`/`.stp`, `.glb`, `.obj`, or `.stl` file from disk.
@@ -105,7 +106,7 @@ pub fn load_cad_bytes_with_roots(
             let text = std::str::from_utf8(bytes)
                 .map_err(|e| CadError::StepParse(format!("non-UTF8 STEP file: {e}")))?;
             let imported = import_step_bytes(text.as_bytes())?;
-            Ok(LoadedCadInput::Scene(imported.scene))
+            Ok(LoadedCadInput::Scene(Box::new(imported.scene)))
         }
         "glb" | "obj" | "stl" => {
             let mesh = import_mesh_bytes(bytes, ext).map_err(CadError::InvalidGeometry)?;
@@ -145,7 +146,7 @@ pub fn load_cad_path_or_inline_with_roots(
     }
     if trimmed.starts_with("ISO-10303-21;") {
         let imported = import_step_bytes(trimmed.as_bytes())?;
-        return Ok(LoadedCadInput::Scene(imported.scene));
+        return Ok(LoadedCadInput::Scene(Box::new(imported.scene)));
     }
     eval_sculta_scene(trimmed, roots)
 }
@@ -160,7 +161,7 @@ fn eval_sculta_scene(script: &str, roots: &[PathBuf]) -> Result<LoadedCadInput> 
             "Sculta-Pipe script produced no parts".into(),
         ));
     }
-    Ok(LoadedCadInput::Scene(scene))
+    Ok(LoadedCadInput::Scene(Box::new(scene)))
 }
 
 /// Export a [`Scene`] to `.glb`, `.step`/`.stp`, `.3mf`, `.stl`, `.obj`, `.svg`, or `.png`.

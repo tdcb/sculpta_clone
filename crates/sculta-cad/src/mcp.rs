@@ -421,7 +421,7 @@ fn tool_probe(args: &Value, roots: &[PathBuf]) -> std::result::Result<Value, Str
             .and_then(|v| v.as_f64())
             .unwrap_or(10.0);
         let scene = match loaded {
-            LoadedCadInput::Scene(s) => s,
+            LoadedCadInput::Scene(s) => *s,
             LoadedCadInput::Mesh(m) => {
                 let mut s = sculta_core::Scene::new();
                 s.strict_manifold = false;
