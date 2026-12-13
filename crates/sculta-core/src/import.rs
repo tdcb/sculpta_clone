@@ -1,7 +1,7 @@
 //! Pure-Rust, zero-external-crate 3D asset importers (`.glb`, `.obj`, `.stl`).
 //! Designed for fast, deterministic headless server item processing & CAD round-tripping.
 
-use crate::math::{Aabb, Vec3};
+use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh, Texture};
 use serde_json::Value;
 use smallvec::SmallVec;
@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_IMPORT_FACES: usize = 200_000;
+const MAX_IMPORT_VERTS: usize = MAX_IMPORT_FACES * 3;
 
 fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
     let inv = crate::invariants::MeshInvariants::compute(mesh);
@@ -19,30 +20,8 @@ fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
     }
 }
 
-/// Compute a scale-adaptive quantization multiplier from mesh bounds so micro-scale (`um`) imports
-/// never collapse vertices while normal/large meshes keep the `1e5` quantization grid.
-fn weld_quant_from_aabb(bb: &Aabb) -> f64 {
-    if !bb.is_valid() {
-        return 1e5;
-    }
-    let extent = bb.size().len();
-    if !extent.is_finite() || extent <= 0.0 {
-        return 1e5;
-    }
-    let scale = extent.clamp(1e-12, 1.0);
-    (1e5 / scale).min(1e12)
-}
-
-fn weld_key_q(v: Vec3, quant: f64) -> (i64, i64, i64) {
-    (
-        (v.x * quant).round() as i64,
-        (v.y * quant).round() as i64,
-        (v.z * quant).round() as i64,
-    )
-}
-
-// OBJ and STL contain explicit coordinates. Weld coincident positions without
-// snapping distinct vertices to the GLB import grid.
+// Imported formats contain explicit coordinates. Weld only bit-identical positions;
+// grid snapping can collapse thin but representable features.
 fn exact_position_key(v: Vec3) -> (u64, u64, u64) {
     let bits = |x: f64| if x == 0.0 { 0 } else { x.to_bits() };
     (bits(v.x), bits(v.y), bits(v.z))
@@ -77,6 +56,9 @@ pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
         let mut parts = l.split_whitespace();
         let Some(tag) = parts.next() else { continue };
         if tag == "v" {
+            if raw_verts.len() >= MAX_IMPORT_VERTS {
+                return Err(format!("OBJ exceeds max vertex budget ({MAX_IMPORT_VERTS})"));
+            }
             let x: f64 = parts.next().ok_or("OBJ v missing x")?.parse().map_err(|e| format!("OBJ v x: {e}"))?;
             let y: f64 = parts.next().ok_or("OBJ v missing y")?.parse().map_err(|e| format!("OBJ v y: {e}"))?;
             let z: f64 = parts.next().ok_or("OBJ v missing z")?.parse().map_err(|e| format!("OBJ v z: {e}"))?;
@@ -112,7 +94,7 @@ pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
                 raw_face.push(vi);
             }
             if raw_face.len() < 3 {
-                continue;
+                return Err("OBJ face must contain at least 3 vertices".into());
             }
             face_count += 1;
             let mut face_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(raw_face.len());
@@ -723,10 +705,20 @@ pub(crate) fn read_glb_geometry(
     if version != 2 {
         return Err(format!("unsupported GLB version {version} (expected 2)"));
     }
+    let declared_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    if declared_len != bytes.len() {
+        return Err(format!(
+            "GLB declared length {declared_len} does not match file length {}",
+            bytes.len()
+        ));
+    }
     let mut off = 12usize;
     let mut json_slice: Option<&[u8]> = None;
     let mut bin_slice: Option<&[u8]> = None;
-    while bytes.len().saturating_sub(off) >= 8 {
+    while off < bytes.len() {
+        if bytes.len() - off < 8 {
+            return Err("GLB trailing bytes do not form a chunk header".into());
+        }
         let clen = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as usize;
         let ctype = u32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]);
         off += 8;
@@ -924,8 +916,7 @@ pub(crate) fn read_glb_geometry(
     }
 
     let mut out = PolyMesh::new();
-    let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
-    let mut weld_quant: Option<f64> = None;
+    let mut weld: HashMap<(u64, u64, u64), usize> = HashMap::new();
     let mut mat_map: HashMap<usize, (u16, UvTransform)> = HashMap::new();
     let mut images = ImageCache { images: HashMap::new(), budget: bin.len() };
 
@@ -950,6 +941,9 @@ pub(crate) fn read_glb_geometry(
                 continue;
             };
             let pos_acc = accessors.get(pos_acc_i as usize).ok_or("GLB POSITION accessor OOB")?;
+            if pos_acc.get("type").and_then(|v| v.as_str()) != Some("VEC3") {
+                return Err("GLB POSITION accessor must have type VEC3".into());
+            }
             let pos_bv_i = pos_acc.get("bufferView").and_then(|v| v.as_u64()).ok_or("GLB POSITION missing bufferView")? as usize;
             let pos_bv = buffer_views.get(pos_bv_i).ok_or("GLB POSITION bufferView OOB")?;
             let pos_count = usize::try_from(pos_acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
@@ -991,7 +985,6 @@ pub(crate) fn read_glb_geometry(
             }
 
             let mut world_pts: Vec<Vec3> = Vec::with_capacity(pos_count);
-            let mut prim_bb = Aabb::empty();
             for i in 0..pos_count {
                 let p_off = pos_off + i * pos_stride;
                 let [x, y, z] = [0, 1, 2].map(|k| {
@@ -1015,13 +1008,11 @@ pub(crate) fn read_glb_geometry(
                 } else {
                     wp_raw
                 };
-                prim_bb.include(wp);
                 world_pts.push(wp);
             }
-            let quant = *weld_quant.get_or_insert_with(|| weld_quant_from_aabb(&prim_bb));
             let mut local_v: Vec<usize> = Vec::with_capacity(pos_count);
             for wp in world_pts {
-                let vi = *weld.entry(weld_key_q(wp, quant)).or_insert_with(|| out.add_vert(wp));
+                let vi = *weld.entry(exact_position_key(wp)).or_insert_with(|| out.add_vert(wp));
                 local_v.push(vi);
             }
 
@@ -1206,10 +1197,16 @@ pub(crate) fn read_glb_geometry(
             // Read triangle local indices (0..pos_count) so both vertices and COLOR_0 align.
             let local_indices: Vec<usize> = if let Some(idx_acc_i) = prim.get("indices").and_then(|v| v.as_u64()) {
                 let idx_acc = accessors.get(idx_acc_i as usize).ok_or("GLB indices accessor OOB")?;
+                if idx_acc.get("type").and_then(|v| v.as_str()) != Some("SCALAR") {
+                    return Err("GLB indices accessor must have type SCALAR".into());
+                }
                 let idx_bv_i = idx_acc.get("bufferView").and_then(|v| v.as_u64()).ok_or("GLB indices missing bufferView")? as usize;
                 let idx_bv = buffer_views.get(idx_bv_i).ok_or("GLB indices bufferView OOB")?;
                 let count = usize::try_from(idx_acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
                     .map_err(|_| "GLB indices count overflow")?;
+                if mode == 4 && count % 3 != 0 {
+                    return Err("GLB TRIANGLES index count must be a multiple of 3".into());
+                }
                 let ctype = idx_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5123);
                 let idx_bv_off = usize::try_from(idx_bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
                     .map_err(|_| "GLB indices bufferView offset overflow")?;
@@ -1245,6 +1242,9 @@ pub(crate) fn read_glb_geometry(
                 }
                 v
             } else {
+                if mode == 4 && local_v.len() % 3 != 0 {
+                    return Err("GLB TRIANGLES POSITION count must be a multiple of 3".into());
+                }
                 (0..local_v.len()).collect()
             };
 
@@ -1302,7 +1302,6 @@ pub(crate) fn read_glb_geometry(
                 out = PolyMesh::new();
             }
             weld.clear();
-            weld_quant = None;
             mat_map.clear();
         }
     }

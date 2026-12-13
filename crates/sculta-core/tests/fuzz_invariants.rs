@@ -771,6 +771,28 @@ fn test_import_parsers_adversarial_fuzz_zero_panics_zero_nans() {
         assert_mesh_safe("glb_edge", read_glb_bytes(edge));
     }
 
+    let incomplete_face_obj =
+        b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\nf 1 2\n";
+    let error = read_obj_bytes(incomplete_face_obj)
+        .expect_err("an incomplete OBJ face must not be silently dropped");
+    assert!(error.contains("at least 3"), "{error}");
+
+    // Structured resource-limit edge: unreferenced OBJ vertex records must still
+    // obey the same vertex budget as referenced geometry.
+    let mut over_budget_obj = String::new();
+    for i in 0..600_001 {
+        match i {
+            0 => over_budget_obj.push_str("v 0 0 0\n"),
+            1 => over_budget_obj.push_str("v 1 0 0\n"),
+            2 => over_budget_obj.push_str("v 0 1 0\n"),
+            _ => over_budget_obj.push_str("v 0 0 0\n"),
+        }
+    }
+    over_budget_obj.push_str("f 1 2 3\n");
+    let error = read_obj_bytes(over_budget_obj.as_bytes())
+        .expect_err("over-budget OBJ vertex records must be rejected");
+    assert!(error.contains("max vertex budget"), "{error}");
+
     for iter in 0..400 {
         let obj_buf = mutate(&valid_obj, &mut rng);
         assert_mesh_safe(&format!("obj_{iter}"), read_obj_bytes(&obj_buf));
