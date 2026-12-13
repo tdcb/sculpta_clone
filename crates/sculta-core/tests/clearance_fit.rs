@@ -1,4 +1,9 @@
-use sculta_core::{math::Vec3, primitives::make_box, spatial::clearance, PolyMesh};
+use sculta_core::{
+    math::Vec3,
+    primitives::make_box,
+    spatial::{classify_contact, clearance, ContactKind},
+    PolyMesh,
+};
 
 fn bar(x: f64, y: f64, z: f64, at: Vec3) -> PolyMesh {
     let mut mesh = make_box(x, y, z, 0);
@@ -105,6 +110,117 @@ fn contained_islands_are_independent_of_order() {
     islands.append_mesh(&inner);
     assert!(clearance(&islands, &outer).intersecting);
     assert!(clearance(&outer, &islands).intersecting);
+}
+
+#[test]
+fn clearance_detects_a_shim_fully_inside_a_long_rail() {
+    for scale in [0.001, 1.0, 1000.0] {
+        let rail = bar(2400.0 * scale, 45.0 * scale, 36.0 * scale, Vec3::ZERO);
+        let shim = bar(15.0 * scale, 12.0 * scale, 0.1 * scale, Vec3::ZERO);
+        for (a, b) in [(&shim, &rail), (&rail, &shim)] {
+            let hit = clearance(a, b);
+            assert!(hit.intersecting, "scale={scale}: {hit:?}");
+            assert!(!hit.flush_contact);
+            assert_eq!(hit.min_distance, 0.0);
+        }
+    }
+}
+
+#[test]
+fn lint_distinguishes_a_buried_shim_from_one_seated_on_the_rail() {
+    let rail = bar(2400.0, 45.0, 36.0, Vec3::ZERO);
+    for (z, want) in [
+        (18.05, ContactKind::FlushContact),
+        (18.15, ContactKind::NearGap),
+        (17.9, ContactKind::Intersecting),
+    ] {
+        let shim = bar(15.0, 12.0, 0.1, Vec3::new(0.0, 0.0, z));
+        for (a, b) in [(&shim, &rail), (&rail, &shim)] {
+            let (kind, distance) = classify_contact(a, b, 0.0, Some(0.2));
+            assert_eq!(kind, want, "z={z}");
+            assert_eq!(distance == 0.0, want != ContactKind::NearGap);
+        }
+    }
+}
+
+#[test]
+fn thin_part_in_an_open_slot_is_clear_despite_overlapping_bounds() {
+    let mut rails = bar(2400.0, 8.0, 36.0, Vec3::new(0.0, -12.0, 0.0));
+    rails.append_mesh(&bar(2400.0, 8.0, 36.0, Vec3::new(0.0, 12.0, 0.0)));
+    let shim = bar(15.0, 12.0, 0.1, Vec3::ZERO);
+    for (a, b) in [(&shim, &rails), (&rails, &shim)] {
+        let hit = clearance(a, b);
+        assert!(!hit.intersecting && !hit.flush_contact);
+        assert!((hit.min_distance - 2.0).abs() < 1e-10);
+        assert_eq!(classify_contact(a, b, 0.0, Some(0.2)).0, ContactKind::Disjoint);
+    }
+}
+
+#[test]
+fn tilting_a_seated_strip_does_not_turn_contact_into_penetration() {
+    for length in [15.0, 1800.0] {
+        for angle in [0.0, 23.0, 67.0, 90.0] {
+            let mut rail = bar(2400.0, 45.0, 36.0, Vec3::ZERO);
+            let mut strip = bar(length, 12.0, 0.1, Vec3::new(0.0, 0.0, 18.05));
+            rail.rotate_deg(angle, 0.0, 0.0);
+            strip.rotate_deg(angle, 0.0, 0.0);
+            for (a, b) in [(&rail, &strip), (&strip, &rail)] {
+                let hit = clearance(a, b);
+                assert!(hit.flush_contact, "angle={angle}, length={length}: {hit:?}");
+                assert_eq!(classify_contact(a, b, 0.0, None).0, ContactKind::FlushContact);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_strip_penetrating_by_twenty_microns_is_not_flush() {
+    for angle in [0.0, 23.0, 67.0, 90.0] {
+        let mut rail = bar(2400.0, 45.0, 36.0, Vec3::ZERO);
+        let mut strip = bar(15.0, 12.0, 0.1, Vec3::new(0.0, 0.0, 18.03));
+        rail.rotate_deg(angle, 0.0, 0.0);
+        strip.rotate_deg(angle, 0.0, 0.0);
+        for (a, b) in [(&rail, &strip), (&strip, &rail)] {
+            assert!(clearance(a, b).intersecting, "angle={angle}");
+            assert_eq!(classify_contact(a, b, 0.0, None).0, ContactKind::Intersecting);
+        }
+    }
+}
+
+#[test]
+fn long_strips_distinguish_small_penetrations_from_flush_contact() {
+    for scale in [0.001, 1.0] {
+        for width in [9.0, 600.0] {
+            for z in [18.03, 18.05] {
+                let mut bed = bar(2400.0 * scale, 900.0 * scale, 36.0 * scale, Vec3::ZERO);
+                let mut strip = bar(
+                    1800.0 * scale,
+                    width * scale,
+                    0.1 * scale,
+                    Vec3::new(0.0, 0.0, z * scale),
+                );
+                let penetrates = z < 18.05;
+                for angle in [0.0, 31.0] {
+                    bed.rotate_deg(angle, angle, 0.0);
+                    strip.rotate_deg(angle, angle, 0.0);
+                    for (a, b) in [(&bed, &strip), (&strip, &bed)] {
+                        let hit = clearance(a, b);
+                        assert_eq!(hit.intersecting, penetrates, "{width} {z} {angle}");
+                        assert_eq!(hit.flush_contact, !penetrates);
+                        let kind = classify_contact(a, b, 0.0, None).0;
+                        assert_eq!(kind == ContactKind::Intersecting, penetrates);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn coincident_boxes_still_intersect() {
+    let part = bar(42.0, 36.0, 8.0, Vec3::ZERO);
+    assert!(clearance(&part, &part).intersecting);
+    assert_eq!(classify_contact(&part, &part, 0.0, None).0, ContactKind::Intersecting);
 }
 
 #[test]
