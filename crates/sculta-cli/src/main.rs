@@ -1,6 +1,6 @@
 //! sculta: Unix-composable headless 3D modeling CLI for AI agents.
 
-use sculta_core::{LintOptions, LintProfile, MeshInvariants, Scene, Unit};
+use sculta_core::{LintOptions, LintProfile, MeshInvariants, Scene, ScriptLimits, Unit};
 use sculta_lang::{
     eval_script_typed, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF,
 };
@@ -25,7 +25,7 @@ fn write_stdout_line(line: &str) -> bool {
     }
 }
 
-const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--scene] [--pivot origin|center|base] [--smooth DEG]";
+const SCRIPT_OPTIONS: &str = "[--dialect|-d pipe|compact] [--unit|-u UNIT] [--strict|--no-strict] [--no-fs] [--allow-import-dir|--fs-root DIR] [--json] [--critique] [--profile general|mechanical|print] [--raw-box] [--contact-tolerance LEN] [--report-disjoint] [--scene] [--pivot origin|center|base] [--smooth DEG] [--script-limit KEY=N]";
 const PREVIEW_OPTIONS: &str = "[--size PX] [--view quad|front|back|right|left|top|iso]";
 
 fn command_usage(cmd: &str) -> Option<String> {
@@ -77,6 +77,8 @@ fn print_help() {
            --json                Emit machine-readable JSON observation to stdout\n\
            --pivot MODE          glTF node origin for every part: origin|center|base (default: origin)\n\
            --smooth DEG          Default auto-smooth angle for parts that never call smooth()/flat() (0 = flat)\n\
+           --script-limit KEY=N  Raise or lower a Sculta-Pipe count budget for this run:\n\
+                                 range|comp|macro|batch (repeatable; defaults 512/8192/2048/512)\n\
          \n\
          EXAMPLES:\n\
            sculta eval --scene --out scene.glb --render preview.png scene.sculta\n\
@@ -342,6 +344,7 @@ fn main() {
     let is_draw_cmd = args[0] == "draw";
     let mut dialect = Dialect::Pipe;
     let mut unit: Option<Unit> = None;
+    let mut script_limits = ScriptLimits::default();
     let mut export_settings = sculta_core::ExportSettings::default();
     let mut strict = true;
     let mut allow_fs_import = true;
@@ -463,6 +466,17 @@ fn main() {
                     process::exit(2);
                 }
                 render_view = args[i + 1].clone();
+                i += 2;
+            }
+            "--script-limit" => {
+                let Some(value) = option_value(&args, i) else {
+                    eprintln!("ERR: --script-limit requires KEY=N (range|comp|macro|batch)");
+                    process::exit(2);
+                };
+                if let Err(e) = set_script_limit(&mut script_limits, value) {
+                    eprintln!("ERR: {e}");
+                    process::exit(2);
+                }
                 i += 2;
             }
             "--strict" => {
@@ -611,6 +625,7 @@ fn main() {
     scene.strict_manifold = strict;
     scene.allow_fs_import = allow_fs_import;
     scene.fs_import_root = fs_import_root;
+    scene.script_limits = script_limits;
     // Script statements `pivot(...)` / `smooth(...)` override these command-line defaults.
     scene.export_settings = export_settings;
     if let Some(u) = unit {
@@ -757,6 +772,31 @@ fn main() {
             process::exit(1);
         }
     }
+}
+
+/// Apply one `--script-limit KEY=N` to the deterministic Sculta-Pipe count budgets.
+fn set_script_limit(limits: &mut ScriptLimits, spec: &str) -> Result<(), String> {
+    let (key, value) = spec
+        .split_once('=')
+        .ok_or_else(|| format!("--script-limit expects KEY=N, got '{spec}'"))?;
+    let n: usize = value
+        .parse()
+        .map_err(|_| format!("--script-limit {key}: '{value}' is not a non-negative integer"))?;
+    if n == 0 {
+        return Err(format!("--script-limit {key}: N must be at least 1"));
+    }
+    match key {
+        "range" => limits.max_range_items = n,
+        "comp" => limits.max_comprehension_steps = n,
+        "macro" => limits.max_macro_calls = n,
+        "batch" => limits.max_batch_points = n,
+        other => {
+            return Err(format!(
+                "--script-limit unknown key '{other}' (use range|comp|macro|batch)"
+            ))
+        }
+    }
+    Ok(())
 }
 
 /// Exit with a usage error unless `path` ends in `.{ext}` (any case): the render path always

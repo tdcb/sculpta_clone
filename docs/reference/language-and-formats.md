@@ -199,7 +199,9 @@ Sculta exports `.3mf` for slicers. To load the geometry back into Sculta at the 
 
 Import safety budgets (`crates/sculta-core/src/import.rs`): 32 MB max file size, 200,000 faces per import, 4,096 mesh instances, and 16,384 node visits.
 
-Sculta-Pipe allows 512 items per `range()`, 8,192 comprehension steps and 2,048 macro calls per evaluation. The default statement limit is 4,096 (1,024 on the server). Macro calls can nest 16 deep. The parser allows 128 levels, or about 63 nested brackets or calls.
+Sculta-Pipe allows 512 items per `range()` (or comprehension iterable), 8,192 comprehension steps and 2,048 macro calls per evaluation. The default statement limit is 4,096 (1,024 on the server). Macro calls can nest 16 deep. The parser allows 128 levels, or about 63 nested brackets or calls.
+
+These are deterministic counts, not a wall-clock budget: the same script hits the same limit on every run and host, and an over-limit script fails with an `ERR:` message instead of running. Local `sculta eval` runs can raise or lower the four count budgets with repeatable `--script-limit range|comp|macro|batch=N`; the depth guards and the server's statement limit stay fixed.
 
 A primitive accepts up to 512 placements in `at=[...]`. Boolean batches allow 512 placed tools per call. For example, split a two-tool cut into calls with at most 256 placements each.
 

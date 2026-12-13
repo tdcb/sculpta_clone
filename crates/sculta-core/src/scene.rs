@@ -190,6 +190,35 @@ pub struct Observation {
     pub text: String,
 }
 
+/// Deterministic per-evaluation count budgets for Sculta-Pipe.
+///
+/// These bound how much a script can say, not how long it runs, so the same
+/// script hits the same limit on every run and host. The macro-depth and parser
+/// guards stay fixed; `max_statements` lives on `Scene` because
+/// `sculta-server` lowers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptLimits {
+    /// Items in one `range()` or one comprehension iterable.
+    pub max_range_items: usize,
+    /// Total list-comprehension steps in one evaluation.
+    pub max_comprehension_steps: usize,
+    /// Total macro calls in one evaluation.
+    pub max_macro_calls: usize,
+    /// Points in one `at=[...]`, one Boolean batch, or one mesh list.
+    pub max_batch_points: usize,
+}
+
+impl Default for ScriptLimits {
+    fn default() -> Self {
+        Self {
+            max_range_items: 512,
+            max_comprehension_steps: 8_192,
+            max_macro_calls: 2_048,
+            max_batch_points: 512,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Scene {
     parts: BTreeMap<String, Arc<CachedPart>>,
@@ -220,6 +249,8 @@ pub struct Scene {
     fs_import_roots: Option<Box<[std::path::PathBuf]>>,
     pub max_faces_per_part: usize,
     pub max_statements: usize,
+    /// Fixed-count Sculta-Pipe budgets; see [`ScriptLimits`].
+    pub script_limits: ScriptLimits,
     pub assets: BTreeMap<String, Vec<u8>>,
     pub query_notes: Vec<String>,
     pub eval_warnings: Vec<String>,
@@ -266,6 +297,7 @@ impl Scene {
             fs_import_roots: None,
             max_faces_per_part: 200_000,
             max_statements: 4_096,
+            script_limits: ScriptLimits::default(),
             assets: BTreeMap::new(),
             query_notes: Vec::new(),
             eval_warnings: Vec::new(),
@@ -998,6 +1030,7 @@ impl Scene {
         out.fs_import_root = self.fs_import_root.clone();
         out.fs_import_roots = self.fs_import_roots.clone();
         out.max_statements = self.max_statements;
+        out.script_limits = self.script_limits;
         out.assets = self.assets.clone();
         out.query_notes = self.query_notes.clone();
         out.eval_warnings = self.eval_warnings.clone();

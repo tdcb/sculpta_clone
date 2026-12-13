@@ -29,6 +29,7 @@ Run `sculta spec` for the language reference.
 | --- | --- | --- | --- | --- |
 | `--dialect`, `-d <pipe\|compact>` | `pipe` | Yes | Yes | Select `Sculta-Pipe` (`pipe`) or `Sculta-DSL` (`compact`). |
 | `--unit`, `-u <m\|cm\|mm\|um\|in\|ft>` | `m` | Yes | Yes | Set initial scene model unit before evaluating script. |
+| `--script-limit KEY=N` | defaults below | Yes | Yes | Set a deterministic Sculta-Pipe count budget for this run; repeatable. `KEY` is `range` (items per `range()` or comprehension iterable, default 512), `comp` (total comprehension steps, 8,192), `macro` (total macro calls, 2,048), or `batch` (placements per `at=[...]` / Boolean batch / mesh list, 512). Macro depth (16) and parser nesting (128) stay fixed. |
 | `--strict` | Enabled | Yes | Yes | Enforce watertightness, zero non-manifold edges, finite vertices, and non-degenerate volume. |
 | `--no-strict` | Disabled | Yes | Yes | Disable strict invariant rejection and exit code `3`. |
 | `--critique` | Disabled | Yes | Yes | Append deterministic craftsmanship lint & assembly contact diagnostics. |

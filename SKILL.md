@@ -73,6 +73,7 @@ Minimize round-trips and output tokens by treating `Sculta-Pipe` as a parametric
   - Persistent scalars across MCP `eval` calls (`m = 2.0`, `h = 8.0`; rolled back by `tx`).
   - Macros: `def name(p1, p2=default) = expr`
   - List comprehensions: `[expr for i in range(n)]` (`range(stop)`, `range(start, stop)`, `range(start, stop, step)`).
+  - Script count limits are deterministic: 512 items per `range()` or comprehension iterable, 8,192 comprehension steps, 2,048 macro calls and 512 placements per `at=[...]`; macros nest 16 deep and the parser 128. Raise a local count with `sculta eval --script-limit range=1024` (`range|comp|macro|batch`, repeatable).
   - A list of meshes acts as its boolean union wherever a mesh is expected: `[cyl(0.1, 1, at=(i, 0, 0)) for i in range(5)] | flat()`, `union([a, b, c])`, `plate | cut(_holes)` with `_holes` a list of different cutters.
   - With three placements in `inst(_part, at=..., scale=...)`, use `scale=[(1,2,3)]` for one shared XYZ scale or `scale=[(1,1,1),(2,2,2),(3,3,3)]` for three different sizes. A flat triple of unequal numbers is ambiguous.
   - Local mesh helpers: `_tmp = ...` stays local to the script and is excluded from `scene.parts` and `scene: true` exports.

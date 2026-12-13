@@ -395,16 +395,15 @@ impl Val {
 }
 
 const MAX_PARSE_DEPTH: usize = 128;
-const MAX_BATCH_POINTS: usize = 512;
 
 /// Every item of a non-empty list as a mesh (a list piped or passed where a mesh is expected).
-fn mesh_list(items: Vec<Val>, ctx: &str) -> Result<Vec<PolyMesh>, String> {
+fn mesh_list(items: Vec<Val>, max_points: usize, ctx: &str) -> Result<Vec<PolyMesh>, String> {
     if items.is_empty() {
         return Err(format!("{ctx}: expected mesh, got an empty list"));
     }
-    if items.len() > MAX_BATCH_POINTS {
+    if items.len() > max_points {
         return Err(format!(
-            "{ctx}: list of {} meshes exceeds limit ({MAX_BATCH_POINTS})",
+            "{ctx}: list of {} meshes exceeds limit ({max_points})",
             items.len()
         ));
     }
@@ -419,10 +418,9 @@ fn mesh_list(items: Vec<Val>, ctx: &str) -> Result<Vec<PolyMesh>, String> {
 }
 // Keep repeated string joins bounded across loops and macro calls in one evaluation.
 const MAX_JOIN_BYTES: usize = 16 * 1024 * 1024;
-const MAX_COMP_ITERS: usize = 512;
-const MAX_TOTAL_COMP_STEPS: usize = 8192;
+// Macro nesting and parser nesting are fixed stack guards; the count budgets
+// come from `Scene::script_limits` so a local run can raise them.
 const MAX_MACRO_DEPTH: usize = 16;
-const MAX_MACRO_CALLS: usize = 2048;
 
 /// Count-like arguments must be whole non-negative integers.
 fn whole_count_named(v: f64, param: &str, ctx: &str) -> Result<usize, String> {
@@ -1065,6 +1063,7 @@ struct Parser<'a> {
     join_bytes_left: usize,
     macro_depth: usize,
     macro_calls: usize,
+    limits: sculta_core::ScriptLimits,
     scene: &'a mut Scene,
     vars: HashMap<String, Val>,
     macros: HashMap<String, MacroDef>,
@@ -1645,7 +1644,7 @@ impl<'a> Parser<'a> {
             }
             lhs = match (op, lhs, rhs) {
                 (Tok::Plus, Val::List(xs), Val::List(ys)) => {
-                    Val::List(pipe_expr::concat_lists(xs, ys, MAX_BATCH_POINTS, &ctx)?)
+                    Val::List(pipe_expr::concat_lists(xs, ys, self.limits.max_batch_points, &ctx)?)
                 }
                 (Tok::Plus, Val::List(_), _) | (Tok::Plus, _, Val::List(_)) => {
                     return Err(format!("{ctx}: '+' requires two numbers or two lists"));
@@ -1873,11 +1872,11 @@ impl<'a> Parser<'a> {
             self.bump(); // "range"
             let (r_pos, r_kw) = self.parse_call_args()?;
             self.expect(&Tok::RBracket)?;
-            pipe_expr::expand_range(r_pos, r_kw, MAX_COMP_ITERS, &ctx)?
+            pipe_expr::expand_range(r_pos, r_kw, self.limits.max_range_items, &ctx)?
         } else {
             let iter_val = self.parse_pipe()?;
             self.expect(&Tok::RBracket)?;
-            pipe_expr::expect_comp_list(iter_val, MAX_COMP_ITERS, &ctx)?
+            pipe_expr::expect_comp_list(iter_val, self.limits.max_range_items, &ctx)?
         };
         let after_bracket = self.pos;
 
@@ -1890,9 +1889,10 @@ impl<'a> Parser<'a> {
             let mut out = Vec::with_capacity(items.len());
             for (idx, item) in items.into_iter().enumerate() {
                 self.comp_steps += 1;
-                if self.comp_steps > MAX_TOTAL_COMP_STEPS {
+                if self.comp_steps > self.limits.max_comprehension_steps {
                     return Err(format!(
-                        "{ctx}: total list comprehension iterations exceed limit ({MAX_TOTAL_COMP_STEPS})"
+                        "{ctx}: total list comprehension iterations exceed limit ({})",
+                        self.limits.max_comprehension_steps
                     ));
                 }
                 if !unpack {
@@ -1991,9 +1991,10 @@ impl<'a> Parser<'a> {
             ));
         }
         self.macro_calls += 1;
-        if self.macro_calls > MAX_MACRO_CALLS {
+        if self.macro_calls > self.limits.max_macro_calls {
             return Err(format!(
-                "{ctx}: total macro calls exceed limit ({MAX_MACRO_CALLS})"
+                "{ctx}: total macro calls exceed limit ({})",
+                self.limits.max_macro_calls
             ));
         }
         if pos.len() > mdef.params.len() {
@@ -3203,12 +3204,13 @@ impl<'a> Parser<'a> {
         if name != "arc_tube" {
             if let Some(at) = kw.get("at").or_else(|| kw.get("center")) {
                 let pts = at.as_vec3_list(&ctx)?;
-                if pts.len() > MAX_BATCH_POINTS {
+                if pts.len() > self.limits.max_batch_points {
                     let key = if kw.contains_key("at") { "at" } else { "center" };
                     return Err(format!(
-                        "{ctx}: {key}=[...] count {} exceeds limit ({MAX_BATCH_POINTS}). \
+                        "{ctx}: {key}=[...] count {} exceeds limit ({}). \
                          For separate copies of one shape, use inst(shape, at=[...])",
-                        pts.len()
+                        pts.len(),
+                        self.limits.max_batch_points
                     ));
                 }
                 if pts.len() == 1 {
@@ -3276,7 +3278,7 @@ impl<'a> Parser<'a> {
     fn mesh_or_union(&mut self, v: Val, ctx: &str) -> Result<Arc<PolyMesh>, String> {
         match v {
             Val::List(items) => {
-                let mut meshes = mesh_list(items, ctx)?;
+                let mut meshes = mesh_list(items, self.limits.max_batch_points, ctx)?;
                 let first = meshes.remove(0);
                 if meshes.is_empty() {
                     return Ok(Arc::new(first));
@@ -3359,7 +3361,7 @@ impl<'a> Parser<'a> {
         // A list operand stands for its union: add/cut take every mesh as a tool;
         // intersect keeps what lies inside any of them.
         let mut others: Vec<PolyMesh> = match operand {
-            Val::List(items) => mesh_list(items.clone(), &ctx)?,
+            Val::List(items) => mesh_list(items.clone(), self.limits.max_batch_points, &ctx)?,
             v => vec![v.as_mesh(&ctx)?],
         };
         if kind == BoolOp::Intersect && others.len() > 1 {
@@ -3378,7 +3380,7 @@ impl<'a> Parser<'a> {
         let placements = if let Some(at) = kw.get("at") {
             let pts = at.as_vec3_list(&ctx)?;
             // Lists of tools are nonempty. Each placement uses every tool in the batch.
-            let max_points = MAX_BATCH_POINTS / others.len();
+            let max_points = self.limits.max_batch_points / others.len();
             if pts.len() > max_points {
                 let count = if others.len() == 1 {
                     format!("at=[...] count {}", pts.len())
@@ -3386,8 +3388,9 @@ impl<'a> Parser<'a> {
                     format!("{} tools x {} placements", others.len(), pts.len())
                 };
                 return Err(format!(
-                    "{ctx}: {count} exceeds limit ({MAX_BATCH_POINTS}). \
-                     Split into batches of {max_points} or fewer placements, one call each"
+                    "{ctx}: {count} exceeds limit ({}). \
+                     Split into batches of {max_points} or fewer placements, one call each",
+                    self.limits.max_batch_points
                 ));
             }
             pts
@@ -4414,6 +4417,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
     for (k, &v) in scene.scalars() {
         vars.insert(k.clone(), Val::Num(v));
     }
+    let limits = scene.script_limits;
     let mut p = Parser {
         toks,
         pos: 0,
@@ -4423,6 +4427,7 @@ pub(crate) fn eval_pipe_inner(scene: &mut Scene, src: &str) -> Result<(), crate:
         join_bytes_left: MAX_JOIN_BYTES,
         macro_depth: 0,
         macro_calls: 0,
+        limits,
         scene,
         vars,
         macros: HashMap::new(),
