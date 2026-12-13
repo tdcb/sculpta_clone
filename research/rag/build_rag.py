@@ -23,6 +23,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -795,6 +796,23 @@ def build_database(
     max_db_mb: float = 2.0,
     quiet: bool = False,
 ) -> dict[str, Any]:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep each build on the destination filesystem for atomic publication.
+    with tempfile.TemporaryDirectory(dir=db_path.parent, prefix=".sculta-build-") as work:
+        return _build_database(
+            db_path, Path(work) / "index.sqlite", emit_chunks_jsonl,
+            chunks_jsonl_path, max_db_mb, quiet,
+        )
+
+
+def _build_database(
+    db_path: Path,
+    tmp_path: Path,
+    emit_chunks_jsonl: bool,
+    chunks_jsonl_path: Path,
+    max_db_mb: float,
+    quiet: bool,
+) -> dict[str, Any]:
     software_records = load_jsonl(SOFTWARE_PATH)
     manufacturer_records = load_jsonl(MANUFACTURERS_PATH)
     paper_records = load_jsonl(PAPERS_PATH)
@@ -861,12 +879,6 @@ def build_database(
         with chunks_jsonl_path.open("w", encoding="utf-8") as out_fh:
             for c in chunks:
                 out_fh.write(json.dumps(c, ensure_ascii=False, separators=(",", ":")) + "\n")
-
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = db_path.with_name(db_path.name + ".tmp")
-    for sidecar in (tmp_path, Path(str(tmp_path) + "-wal"), Path(str(tmp_path) + "-shm")):
-        if sidecar.exists():
-            sidecar.unlink()
 
     conn = sqlite3.connect(str(tmp_path))
     try:
@@ -1000,15 +1012,14 @@ def build_database(
     size_bytes = tmp_path.stat().st_size
     max_bytes = int(max_db_mb * 1024 * 1024)
     if size_bytes > max_bytes:
-        tmp_path.unlink(missing_ok=True)
         raise RuntimeError(f"SQLite DB size {size_bytes} bytes exceeds limit {max_bytes} bytes ({max_db_mb} MB)")
 
+    db_sha256 = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
     os.replace(tmp_path, db_path)
     for sidecar in (Path(str(db_path) + "-wal"), Path(str(db_path) + "-shm")):
         if sidecar.exists():
             sidecar.unlink()
 
-    db_sha256 = hashlib.sha256(db_path.read_bytes()).hexdigest()
     summary = {
         "db_path": str(db_path),
         "db_size_bytes": size_bytes,
