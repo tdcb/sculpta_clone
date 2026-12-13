@@ -217,7 +217,7 @@ def find_sculta_print_bin() -> pathlib.Path:
         return release_bin
 
     crate_toml = CRATES_DIR / "sculta-print" / "Cargo.toml"
-    if crate_toml.is_file():
+    if crate_toml.is_file() and shutil.which("cargo") is not None:
         proc = run_cmd(
             [
                 "cargo",
