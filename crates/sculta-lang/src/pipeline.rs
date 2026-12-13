@@ -433,6 +433,15 @@ fn whole_count_named(v: f64, param: &str, ctx: &str) -> Result<usize, String> {
     }
 }
 
+/// A count with a lower bound, like a pattern's copy count: the error names the bound, so
+/// `array(-2, ..)` does not suggest that 0 would do.
+fn whole_count_at_least(v: f64, min: usize, param: &str, ctx: &str) -> Result<usize, String> {
+    match whole_count_named(v, param, ctx) {
+        Ok(n) if n >= min => Ok(n),
+        _ => Err(format!("{ctx}: {param} must be a whole number >= {min} (got {v})")),
+    }
+}
+
 /// Count-like arguments (segs, levels, n, degree) must be whole non-negative integers.
 fn whole_count(v: f64, ctx: &str) -> Result<usize, String> {
     whole_count_named(v, "count arguments (segs, levels, n, degree)", ctx)
@@ -3918,12 +3927,14 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "pattern_linear" | "array" => {
-                let cnt = whole_count(
+                let cnt = whole_count_at_least(
                     kw.get("count")
                         .or_else(|| kw.get("n"))
                         .or_else(|| pos.first())
                         .ok_or(format!("{ctx}: missing count"))?
                         .as_num(&ctx)?,
+                    1,
+                    "count",
                     &ctx,
                 )?;
                 let step = kw
@@ -3948,12 +3959,14 @@ impl<'a> Parser<'a> {
                 .map_err(|e| format!("{ctx}: {e}"))
             }
             "pattern_radial" | "radial" => {
-                let cnt = whole_count(
+                let cnt = whole_count_at_least(
                     kw.get("count")
                         .or_else(|| kw.get("n"))
                         .or_else(|| pos.first())
                         .ok_or(format!("{ctx}: missing count"))?
                         .as_num(&ctx)?,
+                    1,
+                    "count",
                     &ctx,
                 )?;
                 let (pos_r, pos_u) = match pos.get(1) {

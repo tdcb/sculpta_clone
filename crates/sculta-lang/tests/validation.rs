@@ -618,13 +618,28 @@ fn pipe_count_arguments_must_be_whole_and_non_negative() {
         "p = cyl(1,1,12.5)",
         "p = box(1,1,1) | subsurf(-1)",
         "p = box(1,1,1) | subsurf(1.5)",
-        "p = box(1,1,1) | array(2.5,(2,0,0))",
-        "p = box(1,1,1) | radial(-2)",
         "p = box(1,1,1) | bevel(vertical, 0.1, segs=-3)",
         "p = box(1,1,1) | bevel(vertical, 0.1, segs=2.5)",
     ] {
         let e = pipe_err(src);
         assert!(e.contains("whole numbers"), "{src} -> {e}");
+    }
+}
+
+#[test]
+fn pattern_counts_name_their_minimum_of_one() {
+    // A pattern needs at least one copy: the error must not suggest that 0 would do.
+    for (src, got) in [
+        ("p = box(1,1,1) | array(2.5,(2,0,0))", "2.5"),
+        ("p = box(1,1,1) | array(-2,(2,0,0))", "-2"),
+        ("p = box(1,1,1) | array(0,(2,0,0))", "0"),
+        ("p = box(1,1,1) | radial(-2)", "-2"),
+        ("p = box(1,1,1) | radial(0, r=3)", "0"),
+        ("p = box(1,1,1) | radial(n=1.5, r=3)", "1.5"),
+    ] {
+        let e = pipe_err(src);
+        assert!(e.contains(&format!("count must be a whole number >= 1 (got {got})")), "{src} -> {e}");
+        assert!(!e.contains(">= 0"), "{src} -> {e}");
     }
 }
 
