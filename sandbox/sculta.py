@@ -31,6 +31,8 @@ from pathlib import Path
 from typing import Any
 
 _CACHED_BIN: str | None = None
+# Keep successful copies alive while callers may still hold their paths.
+_FALLBACKS: dict[tuple[int, int, int, int], tempfile.TemporaryDirectory] = {}
 
 
 def _is_runnable(path: Path) -> bool:
@@ -64,15 +66,28 @@ def _ensure_executable(candidate: Path) -> str | None:
 
     # Fallback for noexec mounts (e.g. /mnt/data in ChatGPT VM or read-only layers):
     # copy to a writable temp directory and mark executable.
-    tmp_bin = Path(tempfile.gettempdir()) / "sculta"
+    work = None
     try:
-        if tmp_bin.resolve() != candidate.resolve():
-            shutil.copy2(candidate, tmp_bin)
-        os.chmod(tmp_bin, 0o755)
+        info = candidate.stat()
+        key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        existing = _FALLBACKS.get(key)
+        if existing is not None:
+            path = Path(existing.name) / "sculta"
+            if path.is_file():
+                return str(path)
+        work = tempfile.TemporaryDirectory(prefix="sculta-bin-")
+        tmp_bin = Path(work.name) / "sculta"
+        shutil.copyfile(candidate, tmp_bin)
+        os.chmod(tmp_bin, 0o700)
         if _is_runnable(tmp_bin):
+            _FALLBACKS[key] = work
+            work = None
             return str(tmp_bin)
     except OSError:
         pass
+    finally:
+        if work is not None:
+            work.cleanup()
     return None
 
 
