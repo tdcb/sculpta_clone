@@ -45,11 +45,13 @@ def _is_runnable(path: Path) -> bool:
             check=False,
         )
         return res.returncode == 0
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
 def _ensure_executable(candidate: Path) -> str | None:
+    # Keep a local filename out of PATH lookup and stable across notebook chdir calls.
+    candidate = candidate.absolute()
     if not candidate.is_file():
         return None
     # Try in place first (chmod +x if permitted).
