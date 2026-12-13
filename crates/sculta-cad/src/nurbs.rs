@@ -132,8 +132,10 @@ impl NurbsSurface {
         ctrl_pts: Vec<Vec<Vec3>>,
         weights: Option<Vec<Vec<f64>>>,
     ) -> Result<Self> {
-        let knots_u = expand_step_knots(mults_u, unique_knots_u)?;
-        let knots_v = expand_step_knots(mults_v, unique_knots_v)?;
+        let nu = ctrl_pts.len();
+        let nv = ctrl_pts.first().map_or(0, Vec::len);
+        let knots_u = expand_step_knots(mults_u, unique_knots_u, degree_u, nu)?;
+        let knots_v = expand_step_knots(mults_v, unique_knots_v, degree_v, nv)?;
         Self::new(degree_u, degree_v, knots_u, knots_v, ctrl_pts, weights)
     }
 
@@ -310,14 +312,39 @@ impl NurbsSurface {
     }
 }
 
-fn expand_step_knots(mults: &[usize], unique: &[f64]) -> Result<Vec<f64>> {
+/// Expand STEP `(multiplicity, knot)` pairs into a flat knot vector.
+///
+/// Multiplicities come straight from the file, so the expanded length is checked against
+/// `n_ctrl + degree + 1` before anything is allocated.
+fn expand_step_knots(
+    mults: &[usize],
+    unique: &[f64],
+    degree: usize,
+    n_ctrl: usize,
+) -> Result<Vec<f64>> {
     if mults.len() != unique.len() || mults.is_empty() {
         return Err(CadError::Nurbs(
             "STEP knot multiplicities and knot values must be non-empty with equal length".into(),
         ));
     }
-    let total: usize = mults.iter().sum();
-    let mut out = Vec::with_capacity(total);
+    if degree == 0 || degree >= n_ctrl {
+        return Err(CadError::Nurbs(format!(
+            "invalid NURBS degree {degree} for {n_ctrl} control points"
+        )));
+    }
+    if mults.iter().any(|&m| m == 0 || m > degree + 1) {
+        return Err(CadError::Nurbs(format!(
+            "STEP knot multiplicities must be between 1 and degree ({degree}) + 1"
+        )));
+    }
+    let expected = n_ctrl + degree + 1;
+    let total = mults.iter().try_fold(0usize, |acc, &m| acc.checked_add(m));
+    if total != Some(expected) {
+        return Err(CadError::Nurbs(format!(
+            "STEP knot multiplicities must sum to control points ({n_ctrl}) + degree ({degree}) + 1"
+        )));
+    }
+    let mut out = Vec::with_capacity(expected);
     for (&m, &k) in mults.iter().zip(unique.iter()) {
         for _ in 0..m {
             out.push(k);

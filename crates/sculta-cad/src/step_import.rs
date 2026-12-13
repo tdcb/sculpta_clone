@@ -616,10 +616,12 @@ impl ParsedStep {
             }
         }
 
+        // Shared across every lookup so each entity is searched at most once per depth.
+        let mut no_color: HashMap<usize, usize> = HashMap::new();
         let mut psa_color: HashMap<usize, StepColor> = HashMap::new();
         for (&id, ent) in &self.entities {
             if ent.kind == "PRESENTATION_STYLE_ASSIGNMENT" {
-                if let Some(col) = self.find_color_recursive(id, &colour_rgb, 0) {
+                if let Some(col) = self.find_color_recursive(id, &colour_rgb, 0, &mut no_color) {
                     psa_color.insert(id, col);
                 }
             }
@@ -633,11 +635,9 @@ impl ParsedStep {
                     let style_refs = parse_ref_list(parts[1]);
                     if let Some(target_id) = parse_ref(parts[2]) {
                         for sr in style_refs {
-                            if let Some(col) = psa_color
-                                .get(&sr)
-                                .cloned()
-                                .or_else(|| self.find_color_recursive(sr, &colour_rgb, 0))
-                            {
+                            if let Some(col) = psa_color.get(&sr).cloned().or_else(|| {
+                                self.find_color_recursive(sr, &colour_rgb, 0, &mut no_color)
+                            }) {
                                 out.insert(target_id, col);
                                 break;
                             }
@@ -649,11 +649,16 @@ impl ParsedStep {
         out
     }
 
+    /// Depth-limited search for a `COLOUR_RGB` reachable from `id`.
+    ///
+    /// `no_color` records the shallowest depth at which an entity was searched without success,
+    /// so repeated or shared references are not walked again.
     fn find_color_recursive(
         &self,
         id: usize,
         colours: &HashMap<usize, StepColor>,
         depth: usize,
+        no_color: &mut HashMap<usize, usize>,
     ) -> Option<StepColor> {
         if depth > 8 {
             return None;
@@ -661,12 +666,16 @@ impl ParsedStep {
         if let Some(c) = colours.get(&id) {
             return Some(c.clone());
         }
+        if no_color.get(&id).is_some_and(|&d| d <= depth) {
+            return None;
+        }
         let ent = self.entities.get(&id)?;
         for child in extract_all_refs(&ent.args) {
-            if let Some(c) = self.find_color_recursive(child, colours, depth + 1) {
+            if let Some(c) = self.find_color_recursive(child, colours, depth + 1, no_color) {
                 return Some(c);
             }
         }
+        no_color.insert(id, depth);
         None
     }
 
