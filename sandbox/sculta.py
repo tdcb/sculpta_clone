@@ -171,8 +171,11 @@ def eval_pipe(
 
     res = subprocess.run(args, input=code, capture_output=True, text=True, check=False)
     if res.returncode != 0:
-        detail = (res.stderr or res.stdout).strip()
+        detail = "\n".join(s.strip() for s in (res.stderr, res.stdout) if s.strip())
         raise RuntimeError(f"sculta eval failed (exit {res.returncode}): {detail}")
+    # The CLI reports partial scene exports and other diagnostics separately.
+    if res.stderr:
+        sys.stderr.write(res.stderr)
     return json.loads(res.stdout) if as_json else res.stdout
 
 
