@@ -85,6 +85,8 @@ apples = sphere(0.04, at=[(0.3 * rand(i, 1), 0.2 * rand(i, 2), 0.04) for i in ra
 
 > **`on(base, gap=0)` is a Z-only, absolute placement.** It sets the part's lowest point to `base`'s highest point plus `gap`, and leaves the part's own X/Y untouched — it does **not** centre the part on `base`. Chain `| move(x, y, 0)` afterwards to offset or centre it. Because the placement is absolute, a part authored at `z=100` and one authored at `z=-100` land in the same place.
 
+> **`scale()` and `rot()` act on world coordinates and pivot at the world origin.** A part already placed with `at=`, `z0=`, or `move()` is displaced as well as resized or rotated: `sphere(0.1, at=(0,0,0.15)) | scale(1,1,2)` lands at `z=0.30`, not `0.15`. Shape the part at the origin first, then place it last with `at=` or `move()`.
+
 ## Group origins in scene GLBs
 
 ```text
