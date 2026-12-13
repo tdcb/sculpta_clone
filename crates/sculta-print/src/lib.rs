@@ -2,6 +2,7 @@
 //! diagnostic heatmap, slicer-ready .3mf / .step export, CLI, and opt-in MCP.
 
 pub mod bvh;
+pub mod custom_profiles;
 pub mod dfm;
 pub mod export_3mf;
 pub mod heatmap;

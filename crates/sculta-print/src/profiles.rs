@@ -263,6 +263,35 @@ pub static PRINTERS: &[PrinterProfile] = &[
         notes: "256 mm open-frame bedslinger with AMS lite (4 slots).",
     },
     PrinterProfile {
+        id: "bambu_a2l",
+        name: "Bambu Lab A2L",
+        manufacturer: "Bambu Lab",
+        tech: Tech::Fdm,
+        kinematics: Kinematics::Bedslinger,
+        build_volume_mm: [330.0, 320.0, 325.0],
+        physical_bed_mm: [330.0, 320.0],
+        usable_origin_offset_mm: [0.0, 0.0],
+        exclusion_zones: &[],
+        nozzle_diameters_mm: BAMBU_NOZZLES,
+        default_nozzle_mm: 0.4,
+        xy_resolution_mm: [0.05, 0.05],
+        layer_height_range_mm: [0.04, 0.28],
+        default_layer_height_mm: 0.20,
+        enclosed: false,
+        heated_chamber_c: None,
+        max_nozzle_temp_c: Some(300),
+        max_bed_temp_c: Some(80),
+        hardened_nozzle: false,
+        multi_material_slots: 4,
+        toolheads: 1,
+        purge: PURGE_BAMBU_AMS,
+        default_overhang_deg: 45.0,
+        min_wall_mm: 0.84,
+        min_clearance_mm: 0.20,
+        max_bridge_mm: 20.0,
+        notes: "330x320x325 mm open-frame bedslinger; stainless 0.2-0.8 mm nozzles, 300 C nozzle, 80 C bed; PLA/PETG/TPU/PVA, CF filaments with a hardened nozzle (Bambu A2L spec sheet). 4 slots: AMS lite in the Combo.",
+    },
+    PrinterProfile {
         id: "bambu_p1s",
         name: "Bambu Lab P1S",
         manufacturer: "Bambu Lab",
@@ -969,6 +998,7 @@ pub fn get_printer(id: &str) -> Option<&'static PrinterProfile> {
     let canonical = match key.as_str() {
         "a1_mini" | "a1mini" => "bambu_a1_mini",
         "a1" => "bambu_a1",
+        "a2l" | "a2_l" => "bambu_a2l",
         "p1s" => "bambu_p1s",
         "x1c" | "x1_carbon" | "bambu_x1_carbon" => "bambu_x1c",
         "h2d" | "h2d_single" => "bambu_h2d_single",
@@ -1061,11 +1091,11 @@ mod tests {
 
     #[test]
     fn test_profile_counts_and_unique_ids() {
-        assert_eq!(PRINTERS.len(), 18);
+        assert_eq!(PRINTERS.len(), 19);
         assert_eq!(MATERIALS.len(), 9);
         assert_eq!(HEAT_INSERTS.len(), 6);
-        assert_eq!(list_printers(None).len(), 18);
-        assert_eq!(list_printers(Some(Tech::Fdm)).len(), 14);
+        assert_eq!(list_printers(None).len(), 19);
+        assert_eq!(list_printers(Some(Tech::Fdm)).len(), 15);
         assert_eq!(list_printers(Some(Tech::Msla)).len(), 3);
         assert_eq!(list_printers(Some(Tech::Sls)).len(), 1);
         assert_eq!(list_materials(Some(Tech::Fdm)).len(), 6);

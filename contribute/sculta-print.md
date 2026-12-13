@@ -18,6 +18,7 @@
 |---|---|---|---|---|---|
 | `bambu_a1_mini` | FDM | Bedslinger | `180 × 180 × 180` | 0.2 / **0.4** / 0.6 / 0.8 mm | AMS Lite (4 slots); bedslinger Y-inertia favors low-Z |
 | `bambu_a1` | FDM | Bedslinger | `256 × 256 × 256` | 0.2 / **0.4** / 0.6 / 0.8 mm | AMS Lite (4 slots) |
+| `bambu_a2l` | FDM | Bedslinger | `330 × 320 × 325` | 0.2 / **0.4** / 0.6 / 0.8 mm | AMS Lite (4 slots, Combo); open frame, 80 °C bed |
 | `bambu_p1s` | FDM | CoreXY (enclosed) | `256 × 256 × 256` | 0.2 / **0.4** / 0.6 / 0.8 mm | AMS up to 16 slots; front-left cutter exclusion (~18 × 28 mm) |
 | `bambu_x1c` | FDM | CoreXY (enclosed) | `256 × 256 × 256` | 0.2 / **0.4** / 0.6 / 0.8 mm | Hardened steel, LiDAR, AMS up to 16 slots; ABS/ASA/PA-CF |
 | `bambu_h2d_single` | FDM | Dual-Nozzle CoreXY | `325 × 320 × 325` | 0.2–0.8 mm | Single-nozzle zone (total physical bed `350 × 320 × 325`) |
@@ -32,6 +33,21 @@
 | `elegoo_saturn_4_ultra` | MSLA | Tilt-Release LCD | `218.88 × 122.88 × 220` | `19 × 24 µm` (12K) | Tilt-vat; brittle unsupported walls < 1.0 mm |
 | `formlabs_form_4` | MSLA (LFD) | Masked SLA | `200 × 125 × 210` | `50 µm` XY | Engineering resins; 0.5 mm supported / 1.0 mm unsupported walls |
 | `formlabs_fuse_1p` | SLS | Laser Powder Bed | `165 × 165 × 300` | `~110 µm` laser | Zero supports; requires powder escape holes & ≥0.5 mm clearance |
+
+#### Custom printer profiles (JSON)
+
+A printer that is not built in (or a modified one) is described in a JSON file that names a built-in `base` and
+overrides only what differs; without `base` it starts from a generic open-frame 0.4 mm FDM template and must set
+`build_volume_mm`. Field names are those of `sculta-print profiles --json`; unknown keys and invalid values are
+errors, and a custom profile cannot reuse a built-in id.
+
+```json
+{ "id": "my_printer", "name": "My Printer", "base": "bambu_a1",
+  "build_volume_mm": [300, 300, 300], "enclosed": true, "max_bridge_mm": 25 }
+```
+
+`--printer` (CLI) and `printer` (MCP) take a built-in id, a path to such a file, or an id whose `<id>.json` is in the
+directory named by `SCULTA_PRINT_PROFILES`; `profiles` also lists the files there. The default printer is unchanged.
 
 > [!NOTE]
 > **Unit Support Already in Core (`v0.4.2`):** Core Sculta supports `units("mm")` / `--unit mm` (defaulting to metres), emitting `unit="millimeter"` in `.3mf`, `SI_UNIT(.MILLI.,.METRE.)` in `.step`, millimetre labels in `.svg`, and metre-scaled `.glb`. `sculta-print` should read `Scene.unit` directly and convert coordinates to millimetres for printer DFM checks (defaulting to mm or warning if a meter-scaled model exceeds the build plate).

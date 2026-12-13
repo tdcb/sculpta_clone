@@ -129,7 +129,7 @@ fn check_png_valid(png: &[u8]) -> (u32, u32) {
 #[test]
 fn test_all_18_printers_and_9_materials_matrix() {
     let printers = list_printers(None);
-    assert_eq!(printers.len(), 18);
+    assert_eq!(printers.len(), 19);
     let materials = list_materials(None);
     assert_eq!(materials.len(), 9);
     assert_eq!(parse_tech("fdm").unwrap(), Tech::Fdm);

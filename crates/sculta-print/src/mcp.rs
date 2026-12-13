@@ -4,7 +4,7 @@ use crate::dfm::{CompactDfmIssue, DfmCheckStatus, DfmOptions, DfmReport, PrintSt
 use crate::export_3mf::Export3mfOptions;
 use crate::orient::OrientCandidate;
 use crate::profiles::{
-    default_material_for_printer, get_material, get_printer, list_heat_inserts, list_materials,
+    default_material_for_printer, get_material, list_heat_inserts, list_materials,
     list_printers, MaterialProfile, PrinterProfile,
 };
 use crate::units::{UnitMode, UnitScale};
@@ -215,7 +215,7 @@ fn resolve_common(args: &Value, roots: &[PathBuf]) -> std::result::Result<Common
     let input = opt_str_arg(args, &["input", "path", "file", "code", "script"])?
         .ok_or_else(|| "missing 'input' string".to_string())?;
     let printer_id = opt_str_arg(args, &["printer", "printer_id", "profile"])?.unwrap_or(DEFAULT_PRINTER_ID);
-    let printer = get_printer(printer_id)
+    let printer = crate::custom_profiles::resolve_printer(printer_id)?
         .ok_or_else(|| PrintError::UnknownPrinter(printer_id.to_string()).to_string())?;
     let material = match opt_str_arg(args, &["material", "material_id", "filament"])? {
         Some(mid) => get_material(mid)
@@ -392,8 +392,14 @@ fn handle_print_profiles(args: &Value) -> std::result::Result<String, String> {
         Some(t) => Some(parse_tech(t).map_err(|e| e.to_string())?),
         None => None,
     };
+    let mut printers = list_printers(tech);
+    printers.extend(
+        crate::custom_profiles::list_custom_printers()?
+            .into_iter()
+            .filter(|p| tech.is_none_or(|t| p.tech == t)),
+    );
     let payload = json!({
-        "printers": list_printers(tech),
+        "printers": printers,
         "materials": list_materials(tech),
         "heat_inserts": list_heat_inserts(),
     });
