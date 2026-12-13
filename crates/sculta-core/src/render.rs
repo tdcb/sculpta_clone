@@ -1583,6 +1583,15 @@ fn quad_view_specs(extents: Vec3, size: usize) -> [ViewSpec<'static>; 4] {
     ]
 }
 
+/// Whether `view` names a preview angle that [`render_view_png_bytes`] accepts, so callers
+/// can reject a typo before they write any output.
+pub fn is_render_view(view: &str) -> bool {
+    matches!(
+        view.to_ascii_lowercase().as_str(),
+        "quad" | "all" | "front" | "f" | "back" | "b" | "right" | "r" | "left" | "l" | "top" | "t" | "iso" | "hero"
+    )
+}
+
 /// Render a named view (`quad`, `front`, `back`, `right`, `left`, `top`, `iso`) directly to PNG bytes.
 pub fn render_view_png_bytes(mesh: &PolyMesh, size: usize, view: &str) -> Result<Vec<u8>, String> {
     render_view_png_with_options(mesh, size, view, PreviewOptions::default())

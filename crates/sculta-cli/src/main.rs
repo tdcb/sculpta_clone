@@ -463,6 +463,11 @@ fn main() {
                     process::exit(2);
                 }
                 render_view = args[i + 1].clone();
+                // Reject a typo here, before an earlier --out file is replaced and the render fails.
+                if !sculta_core::render::is_render_view(&render_view) {
+                    eprintln!("ERR: unknown --view '{render_view}' (expected quad|front|back|right|left|top|iso)");
+                    process::exit(2);
+                }
                 i += 2;
             }
             "--strict" => {

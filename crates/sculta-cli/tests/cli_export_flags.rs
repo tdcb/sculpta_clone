@@ -159,3 +159,29 @@ fn unsupported_later_format_preserves_existing_output() {
     }
     std::fs::remove_file(saved).expect("remove fixture");
 }
+
+#[test]
+fn unknown_view_is_rejected_before_any_output_is_replaced() {
+    let saved = tmp_glb("view_typo");
+    let png = saved.with_extension("png");
+    std::fs::write(&saved, b"previous export").expect("write fixture");
+    let (out, image) = (saved.display().to_string(), png.display().to_string());
+    for args in [
+        vec!["eval", "-o", &out, "--render", &image, "--view", "isometric"],
+        vec!["eval", "-o", &out, "-o", &image, "--view", "isometric"],
+        vec!["render", "-o", &image, "--view", "isometric"],
+    ] {
+        let (code, err) = run_sculta(&args, "p = box(1,1,1)\n");
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("unknown --view 'isometric'"), "{err}");
+        assert_eq!(std::fs::read(&saved).expect("read fixture"), b"previous export");
+        assert!(!png.exists());
+    }
+    // Every documented angle and alias still renders, in any letter case.
+    for view in ["quad", "ALL", "Front", "f", "back", "b", "right", "r", "left", "l", "top", "t", "iso", "hero"] {
+        let (code, err) = run_sculta(&["render", "-o", &image, "--size", "128", "--view", view], "p = box(1,1,1)\n");
+        assert_eq!(code, 0, "{view}: {err}");
+    }
+    let _ = std::fs::remove_file(png);
+    std::fs::remove_file(saved).expect("remove fixture");
+}

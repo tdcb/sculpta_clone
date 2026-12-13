@@ -204,6 +204,11 @@ async function main() {
       renderSize = parsed;
     } else if (a === "--view") {
       renderView = requireVal(args, i++, a, "value (quad|front|back|right|left|top|iso)");
+      // Reject a typo here, before an earlier --out file is replaced and the render fails.
+      const views = ["quad", "all", "front", "f", "back", "b", "right", "r", "left", "l", "top", "t", "iso", "hero"];
+      if (!views.includes(renderView.toLowerCase())) {
+        usageErr(`unknown --view '${renderView}' (expected quad|front|back|right|left|top|iso)`);
+      }
     } else if (a === "--strict") {
       strict = true;
     } else if (a === "--no-strict") {
