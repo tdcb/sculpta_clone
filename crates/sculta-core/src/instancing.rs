@@ -422,6 +422,8 @@ fn fnv_mix(mut h: u64, v: u64) -> u64 {
 
 fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
     const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+    // Even tiny UV changes can cross a texel boundary. Only fold signed zero.
+    let channel_bits = |x: f32| if x == 0.0 { 0 } else { u64::from(x.to_bits()) };
 
     let mut mat_hash = FNV_OFFSET;
     mat_hash = fnv_mix(mat_hash, mesh.materials.len() as u64);
@@ -461,18 +463,12 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
             topo_uv_hash = fnv_mix(topo_uv_hash, vi as u64);
         }
         topo_uv_hash = fnv_mix(topo_uv_hash, f.uvs.len() as u64);
-        for uv in &f.uvs {
-            let uq = (uv[0] * 1e4).round() as i64 as u64;
-            let vq = (uv[1] * 1e4).round() as i64 as u64;
-            topo_uv_hash = fnv_mix(topo_uv_hash, uq);
-            topo_uv_hash = fnv_mix(topo_uv_hash, vq);
+        for &ch in f.uvs.iter().flatten() {
+            topo_uv_hash = fnv_mix(topo_uv_hash, channel_bits(ch));
         }
         topo_uv_hash = fnv_mix(topo_uv_hash, f.colors.len() as u64);
-        for c in &f.colors {
-            for &ch in c {
-                let cq = (ch * 1e4).round() as i64 as u64;
-                topo_uv_hash = fnv_mix(topo_uv_hash, cq);
-            }
+        for &ch in f.colors.iter().flatten() {
+            topo_uv_hash = fnv_mix(topo_uv_hash, channel_bits(ch));
         }
     }
 
@@ -571,9 +567,9 @@ fn solve_trs_between(
     if nv == 0 || nv != cand.verts.len() || proto.faces.len() != cand.faces.len() {
         return None;
     }
-    // Verify identical face-vertex topology (guards against any 64-bit hash collision)
+    // Verify topology and corner data even if the signatures collide.
     for (fa, fb) in proto.faces.iter().zip(&cand.faces) {
-        if fa.verts != fb.verts || fa.mat_id != fb.mat_id {
+        if fa.verts != fb.verts || fa.mat_id != fb.mat_id || fa.uvs != fb.uvs || fa.colors != fb.colors {
             return None;
         }
     }

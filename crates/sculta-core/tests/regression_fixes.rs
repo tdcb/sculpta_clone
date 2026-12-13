@@ -583,6 +583,48 @@ fn test_glb_round_trip_keeps_base_colour_and_emissive_images() {
 }
 
 #[test]
+fn scene_mesh_sharing_keeps_distinct_uvs_and_vertex_colors() {
+    // Both values round to 0.5000, but lie on opposite sides of a texel
+    // boundary and encode to different normalized 16-bit color channels.
+    let painted = |u: f32, red: f32| {
+        let mut mesh = textured_box();
+        for face in &mut mesh.faces {
+            for uv in &mut face.uvs {
+                uv[0] = u;
+            }
+            face.colors = vec![[red, 0.0, 0.0, 1.0]; face.verts.len()];
+        }
+        Arc::new(mesh)
+    };
+    let a = painted(0.49999, 0.49999);
+    let b = painted(0.50001, 0.49999);
+    let c = painted(0.49999, 0.50001);
+    let mut copy = (*a).clone();
+    copy.faces[0].colors[0][1] = -0.0;
+    let copy = Arc::new(copy);
+    let glb = write_scene_glb_bytes(
+        &[
+            ("base", &a, [0.0; 3]),
+            ("uv", &b, [3.0, 0.0, 0.0]),
+            ("color", &c, [6.0, 0.0, 0.0]),
+            ("copy", &copy, [9.0, 0.0, 0.0]),
+        ],
+        true,
+    )
+    .expect("export");
+    let (doc, _) = parse_glb(&glb);
+    assert_eq!(doc["meshes"].as_array().expect("meshes").len(), 3);
+    let parts = sculta_core::import::read_glb_parts(&glb, None).expect("import");
+    assert_eq!(parts.len(), 4);
+    for (name, mesh) in parts {
+        for face in &mesh.faces {
+            assert_eq!(face.uvs[0][0] > 0.5, name == "uv", "{name}");
+            assert_eq!(face.colors[0][0] > 0.5, name == "color", "{name}");
+        }
+    }
+}
+
+#[test]
 fn scene_preserves_distinct_texture_samplers() {
     let a = Arc::new(textured_box());
     let mut b = (*a).clone();
