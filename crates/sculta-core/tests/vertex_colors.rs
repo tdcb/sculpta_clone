@@ -334,6 +334,51 @@ fn mirror_of_overlapping_halves_keeps_vertex_colors() {
 }
 
 #[test]
+fn subsurf_keeps_uv_and_color_seams_between_adjacent_faces() {
+    use sculta_core::ops::subsurf_catmull_clark_creased;
+
+    let mut cube = make_box(2.0, 2.0, 2.0, 1);
+    // Two different UV islands and RGBA gradients meet on the front/top edge.
+    let attributes = |top: bool, p: Vec3| {
+        let u = (p.x as f32 + 1.0) * 0.5;
+        if top {
+            let v = (p.y as f32 + 1.0) * 0.5;
+            ([u, v], [u, v, 1.0, v])
+        } else {
+            let v = (p.z as f32 + 1.0) * 0.5;
+            ([u + 2.0, v], [0.0, u, v, u])
+        }
+    };
+    for f in &mut cube.faces {
+        let top = f.has_tag("top");
+        if top || f.has_tag("front") {
+            for &vi in &f.verts {
+                let (uv, color) = attributes(top, cube.verts[vi]);
+                f.uvs.push(uv);
+                f.colors.push(color);
+            }
+        }
+    }
+
+    // Creases keep the box planar, so positions give the exact expected values.
+    let out = subsurf_catmull_clark_creased(&cube, 2, Some(55.0), 2);
+    let mut painted = 0;
+    for f in &out.faces {
+        let top = f.has_tag("top");
+        if !top && !f.has_tag("front") {
+            assert!(f.uvs.is_empty() && f.colors.is_empty());
+            continue;
+        }
+        painted += 1;
+        assert_eq!((f.uvs.len(), f.colors.len()), (4, 4));
+        for (i, &vi) in f.verts.iter().enumerate() {
+            assert_eq!((f.uvs[i], f.colors[i]), attributes(top, out.verts[vi]));
+        }
+    }
+    assert_eq!(painted, 32);
+}
+
+#[test]
 fn decimate_keeps_vertex_colors() {
     let at = Vec3::new(0.0, 0.0, 0.0);
     let painted = painted_sphere(at);

@@ -2616,6 +2616,24 @@ pub fn subsurf_catmull_clark_creased(
     curr
 }
 
+// Interpolate each face's corner data independently so seams survive even on smooth edges.
+// Compute the face point once, then follow the child quad's vertex order.
+fn subdivide_corner_data<const N: usize>(
+    values: &[[f32; N]],
+    corners: usize,
+) -> impl Fn(usize) -> Vec<[f32; N]> + '_ {
+    let center = (corners > 0 && values.len() == corners).then(|| {
+        std::array::from_fn(|c| {
+            (values.iter().map(|v| f64::from(v[c])).sum::<f64>() / corners as f64) as f32
+        })
+    });
+    move |i| {
+        let Some(center) = center else { return Vec::new() };
+        let mid = |j: usize| std::array::from_fn(|c| values[i][c] * 0.5 + values[j][c] * 0.5);
+        vec![values[i], mid((i + 1) % corners), center, mid((i + corners - 1) % corners)]
+    }
+}
+
 /// Zero-HashMap, sort-based Catmull-Clark subdivision step (with optional sharp-crease preservation).
 fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> PolyMesh {
     let n_verts = mesh.verts.len();
@@ -2772,6 +2790,8 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> P
         let fp_idx = face_pt_base + fi;
         let base = corner_offsets[fi];
         let k = f.verts.len();
+        let child_uvs = subdivide_corner_data(&f.uvs, k);
+        let child_colors = subdivide_corner_data(&f.colors, k);
         for ci in 0..k {
             let v_curr = f.verts[ci];
             let idx_next = corner_edge[base + ci];
@@ -2784,6 +2804,8 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> P
             let mut nf = Face::new(smallvec![v_curr, e_next, fp_idx, e_prev], f.lineage, op_id);
             nf.tags = f.tags.clone();
             nf.mat_id = f.mat_id;
+            nf.uvs = child_uvs(ci);
+            nf.colors = child_colors(ci);
             out.faces.push(nf);
         }
     }
