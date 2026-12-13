@@ -34,3 +34,11 @@ Optional crates (excluded from `default-members`): `cargo build --release -p scu
 - **Bug fix or small improvement?** Just open a PR with a test covering the change.
 - **Big new feature, op, or addon crate?** Open a quick GitHub Issue first so we agree on the shape before you spend time building it.
 - License: `GPL-3.0-or-later` ([`LICENSE`](LICENSE)).
+
+## Licensing Your Contribution
+
+Sculta is licensed under `GPL-3.0-or-later` and is moving to `MIT OR Apache-2.0` ([#362](https://github.com/wrong-nebula/sculta/issues/362)).
+
+- **Dual inbound license:** by submitting a contribution, you agree it is licensed under **both** `GPL-3.0-or-later` **and** `MIT OR Apache-2.0`, so it can stay in the project under either license.
+- **Sign off every commit** (`git commit -s`). This certifies the [Developer Certificate of Origin 1.1](https://developercertificate.org/): you wrote the change, or otherwise have the right to submit it under these terms. The sign-off adds a line like `Signed-off-by: Your Name <you@example.com>`. CI rejects PR commits without one; to fix older commits, run `git rebase --signoff origin/main` and force-push.
+- **No copied code:** do not submit code copied, ported, or translated from GPL-only or otherwise incompatible sources (including Blender). Citing papers and public algorithms is fine.

@@ -1,7 +1,7 @@
 //! sculta-server: Zero-dependency multi-threaded headless HTTP/1.1 3D microservice.
 //!
 //! Designed as a lightweight (~1.3 MB, <5 MB scratch container) drop-in runtime service
-//! replacing heavy headless cloud Blender workers for procedural 3D synthesis and runtime
+//! (an alternative to headless cloud Blender workers) for procedural 3D synthesis and runtime
 //! asset processing (import .glb/.obj/.stl -> decimate/transform/boolean -> export).
 //!
 //! Endpoints:

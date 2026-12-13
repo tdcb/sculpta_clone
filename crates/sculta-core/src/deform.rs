@@ -1004,7 +1004,7 @@ fn check_axis(axis: char) -> Result<(), String> {
     }
 }
 
-/// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`) matching Blender's SimpleDeform math.
+/// Non-linear global deformers (`bend`, `twist`, `taper`) along one axis, normalized to the mesh bounds.
 pub fn deform_simple(
     mesh: &PolyMesh,
     mode: &str,

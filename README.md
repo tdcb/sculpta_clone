@@ -3,10 +3,10 @@
 **A ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D polyhedral modeling engine built for AI agents — CLI, WASM, and MCP server.**
 
 <p align="center">
-  <img src="assets/readme_hero.png" alt="Sculta — Pure-Rust Rewrite of Headless Blender for AI Agents" width="100%" />
+  <img src="assets/readme_hero.png" alt="Sculta — pure-Rust headless 3D modeling engine for AI agents" width="100%" />
 </p>
 
-Sculta replaces headless Blender's 3D mesh modeling, boolean, and studio-preview workflow for AI agents with a single pure-Rust binary—trading the 953 MB desktop stack and brittle `bpy` scripting for a compact declarative pipe language (`Sculta-Pipe`), semantic edge/face selectors, strict-by-default manifold CSG booleans, transactional snapshots, and a built-in zero-GPU studio renderer.
+Sculta is an independent, from-scratch alternative to scripting headless Blender for agent-driven 3D mesh modeling, booleans, and studio previews: a single pure-Rust binary instead of the 953 MB desktop stack and brittle `bpy` scripting, with a compact declarative pipe language (`Sculta-Pipe`), semantic edge/face selectors, strict-by-default manifold CSG booleans, transactional snapshots, and a built-in zero-GPU studio renderer.
 
 | Metric | Stock Headless Blender 5.3 (`bpy`) | **Sculta** | Improvement |
 |---|---:|---:|---:|
@@ -314,3 +314,5 @@ Contributions are welcome! Start here:
 ## License
 
 GNU General Public License v3.0 or later (`GPL-3.0-or-later`) — see [`LICENSE`](LICENSE).
+
+Sculta is an independent project and is not affiliated with, endorsed by, or derived from the Blender Foundation or Blender's source code. Blender is a trademark of the Blender Foundation; it is named here only for benchmark comparison and `.blend` interoperability.
