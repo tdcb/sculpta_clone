@@ -1283,6 +1283,33 @@ fn glb_import_accepts_indexed_and_nonindexed_triangle_strips() {
 }
 
 #[test]
+fn export_paths_without_an_extension_say_so() {
+    use sculta_core::export::{export_mesh_with_unit, validate_export_path};
+    use sculta_core::primitives::make_box;
+    use sculta_core::Unit;
+
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let dir = std::env::temp_dir().join(format!("sculta_no_ext_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("test setup");
+    // `part` has no extension, and neither has the dot-file `.glb`.
+    for name in ["part", ".glb"] {
+        let path = dir.join(name);
+        for err in [
+            export_mesh_with_unit(&mesh, &path, Unit::Meter).unwrap_err(),
+            validate_export_path(&path, false).unwrap_err(),
+        ] {
+            assert!(err.contains("export needs a file extension, got none"), "{name}: {err}");
+            assert!(!err.contains("'.'"), "{name}: {err}");
+            assert!(err.contains(".glb") && err.contains(".step"), "{name}: {err}");
+        }
+        assert!(!path.exists(), "{name}");
+    }
+    let err = validate_export_path(&dir.join("part"), true).unwrap_err();
+    assert!(err.contains("scene export needs a file extension, got none"), "{err}");
+    std::fs::remove_dir_all(dir).expect("test setup");
+}
+
+#[test]
 fn issue_474_unsupported_mesh_exports_name_the_supported_route() {
     use sculta_core::export::{export_mesh_bytes, export_mesh_with_unit};
     use sculta_core::primitives::make_box;

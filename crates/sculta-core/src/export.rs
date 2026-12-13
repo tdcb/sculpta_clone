@@ -2803,6 +2803,10 @@ const EXPORT_ROUTES: &[(&str, &str)] = &[
 pub(crate) fn unsupported_export_extension(kind: &str, ext: &str, supported: &[&str]) -> String {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let list = supported.join(", .");
+    if ext.is_empty() {
+        // `part`, `out/` or a dot-file like `.glb` has no extension; '.' alone reads as a typo.
+        return format!("{kind} needs a file extension, got none (supported: .{list})");
+    }
     let mut msg = format!("unsupported {kind} extension '.{ext}' (supported: .{list})");
     if let Some(closest) = closest_export_extension(&ext, supported) {
         msg.push_str(&format!(". Closest supported format is .{closest}."));
