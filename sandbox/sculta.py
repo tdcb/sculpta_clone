@@ -185,7 +185,10 @@ def export_mesh(
     bin_path: str | os.PathLike[str] | None = None,
 ) -> bytes:
     """Evaluate a Sculta-Pipe script and return exported bytes (.glb/.step/.3mf/.stl/.obj)."""
-    ext = fmt.lstrip(".").lower()
+    ext = fmt.strip().removeprefix(".").lower()
+    # --out accepts comma-separated paths, but this helper returns one file.
+    if not ext.isascii() or not ext.isalnum():
+        raise ValueError("fmt must be one file extension, e.g. 'glb' or '.3mf'")
     with tempfile.TemporaryDirectory(prefix="sculta_") as tmp:
         out_path = Path(tmp) / f"part.{ext}"
         eval_pipe(code, strict=strict, dialect=dialect, out=out_path, bin_path=bin_path)
