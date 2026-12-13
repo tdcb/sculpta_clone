@@ -34,7 +34,7 @@ fn command_usage(cmd: &str) -> Option<String> {
             "{SCRIPT_OPTIONS} [--out|-o FILE] [--render PNG] [--draw SVG] {PREVIEW_OPTIONS} [file|-]"
         ),
         "render" => format!(
-            "{SCRIPT_OPTIONS} (--out|-o|--render) PNG [--draw SVG] [{PREVIEW_OPTIONS} | --camera FILE] [file|-]"
+            "{SCRIPT_OPTIONS} ((--out|-o|--render) PNG [{PREVIEW_OPTIONS} | --camera FILE] | --camera-path FILE --out-dir DIR) [--draw SVG] [file|-]"
         ),
         "draw" => format!(
             "{SCRIPT_OPTIONS} (--out|-o|--draw) SVG [--render PNG] {PREVIEW_OPTIONS} [file|-]"
@@ -67,6 +67,8 @@ fn print_help() {
            --size PX             Preview PNG size in pixels (default: 512)\n\
            --camera FILE         Render one JSON camera frame (eye, target, up, width, height,\n\
                                  and ortho_height or fov_y_degrees)\n\
+           --camera-path FILE    Render a JSON array of camera frames to --out-dir/frame_0000.png...\n\
+           --out-dir DIR         Output directory for --camera-path frame PNGs\n\
            --draw SVG            Emit 3-view orthographic blueprint SVG (combine with --scene for full assembly)\n\
            --unit, -u UNIT       Model unit: m|cm|mm|um|in|ft (default: m)\n\
            --strict/--no-strict  Enforce watertight manifold geometry and reject perturbed Boolean results (default: --strict)\n\
@@ -358,7 +360,9 @@ fn main() {
     let mut draw_path: Option<PathBuf> = None;
     let mut render_size: usize = 512;
     let mut render_view: String = "quad".into();
-    let mut camera_path = None;
+    let mut camera_file: Option<PathBuf> = None;
+    let mut camera_path: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
     let mut preset_option = false;
     let mut in_file: Option<String> = None;
     let mut options_ended = false;
@@ -433,9 +437,14 @@ fn main() {
                 draw_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            "--camera" if is_render_cmd => {
-                camera_path = Some(PathBuf::from(option_value(&args, i).unwrap_or_else(|| {
-                    eprintln!("ERR: --camera requires a JSON file");
+            flag @ ("--camera" | "--camera-path" | "--out-dir") if is_render_cmd => {
+                let (dest, expected) = match flag {
+                    "--camera" => (&mut camera_file, "a JSON file"),
+                    "--camera-path" => (&mut camera_path, "a JSON file"),
+                    _ => (&mut out_dir, "a directory path"),
+                };
+                *dest = Some(PathBuf::from(option_value(&args, i).unwrap_or_else(|| {
+                    eprintln!("ERR: {flag} requires {expected}");
                     process::exit(2)
                 })));
                 i += 2;
@@ -565,11 +574,23 @@ fn main() {
         }
     }
 
-    if is_render_cmd && render_path.is_none() {
-        eprintln!("ERR: `sculta render` requires `--out preview.png`");
+    if camera_file.is_some() && camera_path.is_some() {
+        eprintln!("ERR: --camera and --camera-path cannot be combined");
         process::exit(2);
     }
-    if preset_option && camera_path.is_some() {
+    if camera_path.is_some() != out_dir.is_some() {
+        eprintln!("ERR: --camera-path and --out-dir must be used together");
+        process::exit(2);
+    }
+    if camera_path.is_some() && (render_path.is_some() || preset_option) {
+        eprintln!("ERR: --camera-path cannot be combined with --out, --render, --view, or --size");
+        process::exit(2);
+    }
+    if is_render_cmd && render_path.is_none() && camera_path.is_none() {
+        eprintln!("ERR: `sculta render` requires `--out preview.png` or `--camera-path <path.json> --out-dir <dir>`");
+        process::exit(2);
+    }
+    if preset_option && camera_file.is_some() {
         eprintln!("ERR: --camera supplies both view and image dimensions");
         process::exit(2)
     }
@@ -620,7 +641,7 @@ fn main() {
     match eval_script_typed(&mut scene, dialect, &src) {
         Ok(mut obs) => {
             let total_objs = scene.part_names().len() + scene.total_instance_count();
-            let wrote_any = !out_paths.is_empty() || render_path.is_some() || draw_path.is_some();
+            let wrote_any = !out_paths.is_empty() || render_path.is_some() || camera_path.is_some() || draw_path.is_some();
             if !export_scene && wrote_any && total_objs > 1 {
                 let last = scene.last_part_name().unwrap_or("last");
                 let note = format!(
@@ -652,7 +673,7 @@ fn main() {
             };
             for out in out_paths.iter().chain(render_path.iter()) {
                 if out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
-                    let res = if let Some(ref path) = camera_path {
+                    let res = if let Some(ref path) = camera_file {
                         camera::render(&scene, export_scene, path, out)
                     } else if export_scene {
                         scene.render_preview_scene_view(out, render_size, &render_view)
@@ -670,6 +691,14 @@ fn main() {
                     fail_output(format!("export failed: {e}"));
                 }
             }
+            let rendered_frames = if let (Some(ref path), Some(ref dir)) = (&camera_path, &out_dir) {
+                match camera::render_path(&scene, export_scene, path, dir) {
+                    Ok(count) => Some(count),
+                    Err(e) => fail_output(format!("render failed: {e}")),
+                }
+            } else {
+                None
+            };
             if let Some(ref svg) = draw_path {
                 let res = if export_scene {
                     scene.export_blueprint_svg_scene(svg)
@@ -705,15 +734,21 @@ fn main() {
                     }
                 }
             } else if as_json {
-                if let Some(rep) = lint_report {
+                if lint_report.is_some() || rendered_frames.is_some() {
                     let mut val = serde_json::to_value(&obs)
                         .expect("Observation serialization is infallible");
                     if let Some(obj) = val.as_object_mut() {
-                        obj.insert(
-                            "lint".into(),
-                            serde_json::to_value(&rep)
-                                .expect("LintReport serialization is infallible"),
-                        );
+                        if let Some(rep) = lint_report {
+                            obj.insert(
+                                "lint".into(),
+                                serde_json::to_value(&rep)
+                                    .expect("LintReport serialization is infallible"),
+                            );
+                        }
+                        if let (Some(count), Some(dir)) = (rendered_frames, out_dir.as_ref()) {
+                            obj.insert("frames".into(), serde_json::json!(count));
+                            obj.insert("out_dir".into(), serde_json::json!(dir.display().to_string()));
+                        }
                     }
                     write_stdout_line(&val.to_string());
                 } else {
@@ -727,6 +762,9 @@ fn main() {
                     if let Some(crit) = rep.critique_text() {
                         write_stdout_line(&crit);
                     }
+                }
+                if let (Some(count), Some(dir)) = (rendered_frames, out_dir.as_ref()) {
+                    write_stdout_line(&format!("RENDER: {count} frame(s) -> {}", dir.display()));
                 }
             }
             if strict && !obs.ok {

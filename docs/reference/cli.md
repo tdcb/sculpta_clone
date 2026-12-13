@@ -11,7 +11,7 @@ Sculta ships two command-line executables backed by the same `sculta-lang` and `
 | --- | --- | --- | --- |
 | `eval` | Yes | Yes | Evaluate a script from a file path or stdin (`-` or omitted), print observation, and optionally export mesh, PNG, or SVG. |
 | `lint` | Yes | Yes | Evaluate a script and run deterministic Layer A craftsmanship lint + pairwise assembly contact graph. |
-| `render` | Yes | Yes | Evaluate a script and render a software PNG preview (`--out preview.png` required; pass `--scene` for all parts). |
+| `render` | Yes | Yes | Evaluate a script and render a software PNG preview (`--out preview.png` required, or native `--camera-path <path.json> --out-dir <dir>`; pass `--scene` for all parts). |
 | `draw` | Yes | Yes | Evaluate a script and generate a 3-view orthographic SVG blueprint (`--out blueprint.svg` required; pass `--scene` for all parts). |
 | `inspect` | Yes | No | Inspect invariants and features of a mesh file. |
 | `spec` | Yes | Yes | Print the compiled `Sculta-Pipe` or `Sculta-DSL` specification, a progressive `--topic` spec, or the `--gbnf` grammar. |
@@ -56,7 +56,12 @@ The default `quad` shows front, right, top and isometric views. When a projected
   Vectors use Sculta scene units and axes (Z up). Supply exactly one vertical projection
   parameter: `ortho_height` in scene units or `fov_y_degrees` between 0 and 180.
   Each image dimension accepts 1 through 2048 pixels. The near plane is 0.0001 times
-  the eye-to-target distance. These frames can be stored in a list for a camera path.
+  the eye-to-target distance.
+- Native camera path: `sculta render --camera-path path.json --out-dir frames/ scene.sculta`.
+  Reads a non-empty JSON array of up to 1000 camera frames (same object schema as `--camera`)
+  and writes `frame_0000.png`, `frame_0001.png`, ... into a clean `--out-dir` (failing before
+  writing if `--out-dir` already contains numbered `frame_*.png` files) after validating all
+  frames. Cannot be combined with `--camera`, `--out` (`-o`), `--render`, `--view`, or `--size`.
 - WASM: `sculta render [--dialect pipe|compact] [--unit m|cm|mm|um|in|ft] [--scene] [--view quad|front|back|right|left|top|iso] [--size 512] --out preview.png [file|-]`
 
 ### `draw`

@@ -15,6 +15,51 @@ pub struct Camera {
     pub fov_y_degrees: Option<f64>,
 }
 
+struct ValidatedCamera {
+    axes: OrthoCam,
+    eye: Vec3,
+    scale: f64,
+    perspective: bool,
+    near: f64,
+}
+
+impl Camera {
+    /// Validate camera dimensions, look-at basis, and vertical projection parameters.
+    pub fn validate(&self) -> Result<(), String> {
+        self.validated().map(|_| ())
+    }
+
+    fn validated(&self) -> Result<ValidatedCamera, String> {
+        if !(1..=2048).contains(&self.width) || !(1..=2048).contains(&self.height) {
+            return Err("camera width and height must each be in 1..=2048".into());
+        }
+        let eye = Vec3::from_array(self.eye);
+        let direction = Vec3::from_array(self.target) - eye;
+        let axes = OrthoCam::from_dir(direction, Vec3::from_array(self.up).normalized());
+        let right_len_sq = axes.right.len_sq();
+        if !right_len_sq.is_finite() || right_len_sq < 0.99 || !direction.len().is_finite() {
+            return Err("eye, target and up must define a finite camera frame".into());
+        }
+        let height = self.height as f64;
+        let (scale, perspective) = match (self.ortho_height, self.fov_y_degrees) {
+            (Some(h), None) if h.is_finite() && h > 0.0 => (height / h, false),
+            (None, Some(a)) if a > 0.0 && a < 180.0 => {
+                (height * 0.5 / (a.to_radians() * 0.5).tan(), true)
+            }
+            _ => {
+                return Err("supply one positive ortho_height or fov_y_degrees in (0, 180)".into())
+            }
+        };
+        Ok(ValidatedCamera {
+            axes,
+            eye,
+            scale,
+            perspective,
+            near: direction.len() * 1e-4,
+        })
+    }
+}
+
 pub(super) struct Frame {
     pub axes: OrthoCam,
     pub eye: Vec3,
@@ -28,49 +73,30 @@ pub(super) struct Frame {
 
 impl Frame {
     pub fn new(camera: &Camera, mesh: &PolyMesh) -> Result<Self, String> {
-        if !(1..=2048).contains(&camera.width) || !(1..=2048).contains(&camera.height) {
-            return Err("camera width and height must each be in 1..=2048".into());
-        }
-        let eye = Vec3::from_array(camera.eye);
-        let direction = Vec3::from_array(camera.target) - eye;
-        let axes = OrthoCam::from_dir(direction, Vec3::from_array(camera.up).normalized());
-        if axes.right.len_sq() < 0.99 || !direction.len().is_finite() {
-            return Err("eye, target and up must define a finite camera frame".into());
-        }
-        let height = camera.height as f64;
-        let (scale, perspective) = match (camera.ortho_height, camera.fov_y_degrees) {
-            (Some(h), None) if h.is_finite() && h > 0.0 => (height / h, false),
-            (None, Some(a)) if a > 0.0 && a < 180.0 => {
-                (height * 0.5 / (a.to_radians() * 0.5).tan(), true)
-            }
-            _ => {
-                return Err("supply one positive ortho_height or fov_y_degrees in (0, 180)".into())
-            }
-        };
-        let near = direction.len() * 1e-4;
+        let vc = camera.validated()?;
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for &p in &mesh.verts {
-            let d = (p - eye).dot(axes.fwd).max(near);
+            let d = (p - vc.eye).dot(vc.axes.fwd).max(vc.near);
             lo = lo.min(d);
             hi = hi.max(d);
         }
-        if perspective {
+        if vc.perspective {
             // Negative reciprocal eye distance interpolates linearly on screen.
             lo = -1.0 / lo;
             hi = -1.0 / hi;
         }
         Ok(Self {
-            axes,
-            eye,
-            center: [camera.width as f64 * 0.5, height * 0.5],
-            scale,
-            perspective,
-            near,
+            axes: vc.axes,
+            eye: vc.eye,
+            center: [camera.width as f64 * 0.5, camera.height as f64 * 0.5],
+            scale: vc.scale,
+            perspective: vc.perspective,
+            near: vc.near,
             // Put the far plane at zero in perspective. When a face crosses the
             // near plane, visible depths otherwise cluster near 1 and rounding
             // can swallow small steps across a scanline. Depth differences
             // and the less-than comparison keep the same scale and direction.
-            depth_origin: if perspective { hi } else { lo },
+            depth_origin: if vc.perspective { hi } else { lo },
             depth_span: (hi - lo).max(1e-12),
         })
     }

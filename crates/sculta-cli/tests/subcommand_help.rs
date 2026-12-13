@@ -36,7 +36,8 @@ fn help_is_focused_and_precedes_input_validation() {
             "{help}"
         );
         assert!(help.contains(expected), "{help}");
-        assert!(!help.contains("--camera-path"), "{help}");
+        assert_eq!(help.contains("--camera-path"), command == "render", "{help}");
+        assert_eq!(help.contains("--out-dir"), command == "render", "{help}");
         assert_eq!(help.contains("--camera "), command == "render", "{help}");
     }
 }
