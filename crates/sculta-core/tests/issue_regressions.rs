@@ -1283,6 +1283,23 @@ fn glb_import_accepts_indexed_and_nonindexed_triangle_strips() {
 }
 
 #[test]
+fn a_section_at_a_part_bottom_matches_the_one_at_its_top() {
+    use sculta_core::primitives::make_box;
+    use sculta_core::spatial::section_z;
+
+    // A 2 x 3 x 1 box from z=-0.5 to z=0.5: the top face was an outline and the bottom nothing.
+    let mesh = make_box(2.0, 3.0, 1.0, 1);
+    for z in [-0.5, 0.0, 0.5] {
+        let sec = section_z(&mesh, z);
+        assert_eq!(sec.loops, 1, "z={z}: {sec:?}");
+        assert!((sec.area - 6.0).abs() < 1e-9 && (sec.perimeter - 10.0).abs() < 1e-9, "z={z}: {sec:?}");
+    }
+    for z in [-0.5000001, 0.5000001] {
+        assert_eq!(section_z(&mesh, z).loops, 0, "z={z}");
+    }
+}
+
+#[test]
 fn issue_474_unsupported_mesh_exports_name_the_supported_route() {
     use sculta_core::export::{export_mesh_bytes, export_mesh_with_unit};
     use sculta_core::primitives::make_box;

@@ -812,13 +812,21 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
+    // With nothing below `z`, the half-open rule puts the bottom face above the plane and the
+    // section at a part's bottom comes back empty, while its top gives the outline. Read the
+    // plane as (-inf, z] there instead, so `z` at the bottom gives the bottom outline.
+    let closed_below = mesh.verts.iter().all(|v| v.z >= z);
 
     for fi in 0..mesh.faces.len() {
         for [ia, ib, ic] in mesh.triangulate_face(fi) {
             let v = [mesh.verts[ia], mesh.verts[ib], mesh.verts[ic]];
             let d = [v[0].z - z, v[1].z - z, v[2].z - z];
-            // Strictly above (>= 0) vs strictly below (< 0)
-            let above = [d[0] >= 0.0, d[1] >= 0.0, d[2] >= 0.0];
+            // Strictly above (>= 0) vs strictly below (< 0); (> 0) vs (<= 0) at the bottom.
+            let above = if closed_below {
+                [d[0] > 0.0, d[1] > 0.0, d[2] > 0.0]
+            } else {
+                [d[0] >= 0.0, d[1] >= 0.0, d[2] >= 0.0]
+            };
             let cnt = above.iter().filter(|&&b| b).count();
             if cnt == 0 || cnt == 3 {
                 continue;
