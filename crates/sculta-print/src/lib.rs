@@ -82,8 +82,8 @@ pub type Result<T> = std::result::Result<T, PrintError>;
 
 #[derive(Debug, Clone)]
 pub enum LoadedGeometry {
-    Mesh(PolyMesh),
-    Scene(Scene),
+    Mesh(Box<PolyMesh>),
+    Scene(Box<Scene>),
 }
 
 #[derive(Debug, Clone)]
@@ -209,8 +209,10 @@ impl LoadedInput {
 
     pub fn scaled_to_mm(&self, scale_to_mm: f64) -> Self {
         let geometry = match &self.geometry {
-            LoadedGeometry::Mesh(m) => LoadedGeometry::Mesh(scale_mesh_to_mm(m, scale_to_mm)),
-            LoadedGeometry::Scene(s) => LoadedGeometry::Scene(scale_scene_to_mm(s, scale_to_mm)),
+            LoadedGeometry::Mesh(m) => {
+                LoadedGeometry::Mesh(Box::new(scale_mesh_to_mm(m, scale_to_mm)))
+            }
+            LoadedGeometry::Scene(s) => LoadedGeometry::Scene(Box::new(scale_scene_to_mm(s, scale_to_mm))),
         };
         Self {
             source_label: self.source_label.clone(),
@@ -243,7 +245,7 @@ impl LoadedInput {
 
     pub fn to_merged_mesh(&self) -> PolyMesh {
         match &self.geometry {
-            LoadedGeometry::Mesh(m) => m.clone(),
+            LoadedGeometry::Mesh(m) => (**m).clone(),
             LoadedGeometry::Scene(s) => merge_scene_for_heatmap(s),
         }
     }
@@ -295,7 +297,7 @@ impl LoadedInput {
                     source_label: self.source_label.clone(),
                     is_sculta_source: self.is_sculta_source,
                     mesh_unit: Some(Unit::Millimeter),
-                    geometry: LoadedGeometry::Mesh(res.mesh.clone()),
+                    geometry: LoadedGeometry::Mesh(Box::new(res.mesh.clone())),
                 };
                 Ok((oriented, res))
             }
@@ -313,7 +315,7 @@ impl LoadedInput {
                     source_label: self.source_label.clone(),
                     is_sculta_source: self.is_sculta_source,
                     mesh_unit: Some(Unit::Millimeter),
-                    geometry: LoadedGeometry::Scene(oriented_scene),
+                    geometry: LoadedGeometry::Scene(Box::new(oriented_scene)),
                 };
                 Ok((oriented, res))
             }
@@ -377,7 +379,7 @@ pub fn load_sculta_script_with_roots(
         source_label: label.into(),
         is_sculta_source: true,
         mesh_unit: None,
-        geometry: LoadedGeometry::Scene(scene),
+        geometry: LoadedGeometry::Scene(Box::new(scene)),
     })
 }
 
@@ -697,7 +699,7 @@ pub fn load_mesh_bytes(bytes: &[u8], ext: &str, label: &str) -> Result<LoadedInp
         source_label: label.into(),
         is_sculta_source: false,
         mesh_unit: (ext_low == "glb").then_some(Unit::Meter),
-        geometry: LoadedGeometry::Mesh(mesh),
+        geometry: LoadedGeometry::Mesh(Box::new(mesh)),
     })
 }
 
@@ -1045,7 +1047,7 @@ mod tests {
             source_label: "huge".into(),
             is_sculta_source: false,
             mesh_unit: None,
-            geometry: LoadedGeometry::Mesh(m),
+            geometry: LoadedGeometry::Mesh(Box::new(m)),
         };
         assert!(matches!(
             loaded.try_scaled_to_mm(1000.0),
