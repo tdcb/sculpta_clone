@@ -1,3 +1,4 @@
+import { createInterface } from "node:readline";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, statSync, rmSync, symlinkSync } from "node:fs";
@@ -839,6 +840,32 @@ section(flange, 0.0)
   assert.ok(w2.includes("lint[WARN|PART_INTERSECTION]"), `expected auto-lint clash, got:\n${w2}`);
   const w3 = wasmParity[3].result.content[0].text;
   assert.match(w3, /^OK checkpoint 'parity' saved \(parts=\d+, rev=r\d+\)$/, `checkpoint text must name the revision, got:\n${w3}`);
+
+  // Keep the same MCP session alive while a previously imported file disappears and returns.
+  const assetServer = spawn(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--root", tmp], {
+    cwd: tmp, env: { ...process.env, SCULTA_MCP_LOG: "" },
+  });
+  const replies = createInterface({ input: assetServer.stdout })[Symbol.asyncIterator]();
+  const evaluate = async (id, code, out = []) => {
+    const params = { name: "eval", arguments: { code, out } };
+    assetServer.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params }) + "\n");
+    return JSON.parse((await replies.next()).value).result;
+  };
+  try {
+    assert.equal((await evaluate(1, "a = box(1,1,1)", ["refresh.glb"])).isError, false);
+    assert.equal((await evaluate(2, 'b = load("refresh.glb")')).isError, false);
+    rmSync(join(tmp, "refresh.glb"));
+    const comment = await evaluate(30, 'v = 1 # load("refresh.glb")');
+    assert.equal(comment.isError, false, comment.content[0].text);
+    const missing = await evaluate(3, 'c = load("refresh.glb")');
+    assert.equal(missing.isError, true);
+    assert.match(missing.content[0].text, /refresh\.glb/);
+    assert.equal((await evaluate(4, "d = box(2,2,2)", ["refresh.glb"])).isError, false);
+    assert.equal((await evaluate(5, 'c = load("refresh.glb")')).isError, false);
+  } finally {
+    assetServer.stdin.end();
+    assetServer.kill();
+  }
 
   const nativeMcp = join(ROOT, "target", "release", "sculta-mcp");
   if (existsSync(nativeMcp)) {
