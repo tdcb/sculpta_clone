@@ -119,6 +119,19 @@ fn empty_mesh_has_no_contact() {
 }
 
 #[test]
+fn disjoint_distance_ignores_vertices_unused_by_faces() {
+    let mut a = bar(2.0, 2.0, 2.0, Vec3::ZERO);
+    let b = bar(2.0, 2.0, 2.0, Vec3::new(5.0, 0.0, 0.0));
+    // This point extends the bounds and lines up with a corner of B.
+    a.verts.push(Vec3::new(3.0, 1.0, 1.0));
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        let (kind, distance) = sculta_core::spatial::classify_contact(left, right, 5e-4, None);
+        assert_eq!(kind, sculta_core::ContactKind::Disjoint);
+        assert_eq!(distance, 3.0);
+    }
+}
+
+#[test]
 fn translated_boxes_agree_with_analytical_distance() {
     let a = bar(0.9, 0.07, 0.11, Vec3::ZERO);
     for x in [-0.51_f64, -0.4, 0.0, 0.07, 0.49, 0.65] {

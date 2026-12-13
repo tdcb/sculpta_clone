@@ -725,14 +725,40 @@ fn has_deep_penetration(
     check_centroids(tris_a, tris_b, bvh_b, bbb) || check_centroids(tris_b, tris_a, bvh_a, bba)
 }
 
+// If two surface vertices attain the AABB lower bound, it is exact. Try just
+// one candidate on A to keep this linear. A miss falls back to the full query.
+fn vertices_attain_bound(a: &PolyMesh, b: &PolyMesh, bbb: &Aabb, lower_sq: f64) -> bool {
+    fn vertices(mesh: &PolyMesh) -> impl Iterator<Item = Vec3> + '_ {
+        mesh.faces
+            .iter()
+            .filter(|face| face.verts.len() >= 3)
+            .flat_map(|face| &face.verts)
+            .map(move |&i| mesh.verts[i])
+    }
+    vertices(a)
+        .find(|&p| aabb_dist_sq(&Aabb { min: p, max: p }, bbb) == lower_sq)
+        .is_some_and(|p| vertices(b).any(|q| (p - q).len_sq() == lower_sq))
+}
+
 /// Classify pairwise contact between `a` and `b` using scale-invariant grazing ratio
 /// (`0 < min_dist < grazing_ratio * pair_diag`, or an absolute `abs_tolerance` in model units)
 /// and deep-penetration vs flush-contact disambiguation.
+/// For separated parts the returned distance is the minimum surface separation.
 pub fn classify_contact(
     a: &PolyMesh,
     b: &PolyMesh,
     grazing_ratio: f64,
     abs_tolerance: Option<f64>,
+) -> (ContactKind, f64) {
+    classify_contact_for_lint(a, b, grazing_ratio, abs_tolerance, true)
+}
+
+pub(crate) fn classify_contact_for_lint(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    grazing_ratio: f64,
+    abs_tolerance: Option<f64>,
+    report_disjoint: bool,
 ) -> (ContactKind, f64) {
     let bba = a.aabb();
     let bbb = b.aabb();
@@ -745,9 +771,11 @@ pub fn classify_contact(
     let scale = union_bb.size().len().max(1e-9);
     let grazing_max = abs_tolerance.map_or(grazing_ratio * scale, |t| t.max(1e-12));
 
-    // Fast AABB lower bound reject
+    // The AABB lower bound can rule out contact, but is not the distance
+    // between the surfaces. Only skip measuring pairs that lint omits.
     let bb_d2 = aabb_dist_sq(&bba, &bbb);
-    if bb_d2 > grazing_max * grazing_max {
+    let outside_window = bb_d2 > grazing_max * grazing_max;
+    if outside_window && (!report_disjoint || vertices_attain_bound(a, b, &bbb, bb_d2)) {
         return (ContactKind::Disjoint, bb_d2.sqrt());
     }
 
@@ -760,6 +788,10 @@ pub fn classify_contact(
         None
     };
     let (d2, _, _) = closest_surfaces_with_bvh(&tris_a, &tris_b, bvh_b.as_ref(), &bbb);
+    // An explicit tolerance can be smaller than the flush-contact epsilon.
+    if outside_window {
+        return (ContactKind::Disjoint, d2.sqrt());
+    }
     let cscale = bba.size().len().max(bbb.size().len()).max(1e-12);
     let contact_eps = (1e-5 * cscale).min(1e-5);
     let intersecting = d2 < contact_eps * contact_eps

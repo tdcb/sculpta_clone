@@ -327,6 +327,45 @@ fn contact_tolerance_and_disjoint_reporting() {
 }
 
 #[test]
+fn disjoint_distance_uses_the_surfaces_even_outside_the_contact_window() {
+    // Along the face normal the centers are 4*sqrt(2) apart. Each box extends
+    // one unit along that normal, but its axis-aligned bounds extend two.
+    let scene = eval_clean_scene(
+        "a = box(2,2,2) | rot(0,0,45)\n\
+         b = box(2,2,2) | rot(0,0,45) | move(4,4,0)",
+    );
+    let gap = 4.0 * 2.0_f64.sqrt() - 2.0;
+    for (tolerance, kind) in [
+        (None, ContactKind::Disjoint),
+        (Some(2.0), ContactKind::Disjoint),
+        (Some(4.0), ContactKind::NearGap),
+    ] {
+        let report = scene.lint(LintOptions {
+            contact_tolerance: tolerance,
+            report_disjoint: true,
+            ..Default::default()
+        });
+        assert_eq!(report.contacts.len(), 1);
+        let contact = &report.contacts[0];
+        assert_eq!(contact.kind, kind);
+        assert!((contact.min_distance - gap).abs() < 1e-9, "{contact:?}");
+    }
+}
+
+#[test]
+fn disjoint_reporting_respects_tolerances_below_the_contact_epsilon() {
+    let scene = eval_clean_scene("a = box(1,1,1, z0=0)\nb = box(1,1,1, z0=1.000001)");
+    let report = scene.lint(LintOptions {
+        contact_tolerance: Some(1e-7),
+        report_disjoint: true,
+        ..Default::default()
+    });
+    assert_eq!(report.contacts.len(), 1);
+    assert_eq!(report.contacts[0].kind, ContactKind::Disjoint);
+    assert!((report.contacts[0].min_distance - 1e-6).abs() < 1e-12);
+}
+
+#[test]
 fn dag_provenance_profiles_and_text3d_zero_false_positives() {
     // Boolean consumed helpers (plate, wall, h1, h2) excluded from default lint
     let s = eval_clean_scene(

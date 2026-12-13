@@ -2522,7 +2522,7 @@ impl Scene {
     /// Run deterministic Layer A geometric craftsmanship lint & pairwise assembly contact graph.
     pub fn lint(&self, opts: crate::invariants::LintOptions) -> crate::invariants::LintReport {
         use crate::invariants::{lint_part, LintFinding, LintReport, LintSeverity};
-        use crate::spatial::{classify_contact, ContactKind, PartContact};
+        use crate::spatial::{classify_contact_for_lint, ContactKind, PartContact};
 
         let mut findings: Vec<LintFinding> = Vec::new();
         if self.boolean_approximate {
@@ -2713,11 +2713,12 @@ impl Scene {
         for (ia, ib) in candidate_pairs {
             let a = &entries[ia];
             let b = &entries[ib];
-            let (kind, dist) = classify_contact(
+            let (kind, dist) = classify_contact_for_lint(
                 a.mesh(),
                 b.mesh(),
                 opts.grazing_ratio,
                 opts.contact_tolerance,
+                opts.report_disjoint,
             );
             if kind != ContactKind::Disjoint || opts.report_disjoint {
                 contacts.push(PartContact {
