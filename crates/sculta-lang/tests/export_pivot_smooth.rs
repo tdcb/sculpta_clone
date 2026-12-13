@@ -150,7 +150,7 @@ fn export_settings_roll_back_with_the_scene() {
     eval_script(&mut s, Dialect::Pipe, "a = box(1, 1, 1)\n").unwrap();
     s.checkpoint("before");
     eval_script(&mut s, Dialect::Pipe, "pivot(\"base\")\nsmooth(30)\n").unwrap();
-    assert_eq!(s.export_settings, ExportSettings { pivot: Pivot::Base, smooth_deg: Some(30.0) });
+    assert_eq!(s.export_settings, ExportSettings { pivot: Pivot::Base, smooth_deg: Some(30.0), quantize: false });
     s.rollback("before").unwrap();
     assert_eq!(s.export_settings, ExportSettings::default());
 }

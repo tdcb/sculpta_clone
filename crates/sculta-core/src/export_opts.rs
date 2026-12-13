@@ -23,6 +23,9 @@ pub struct ExportSettings {
     /// Auto-smooth angle in degrees for parts still on the built-in default; `Some(0.0)` makes
     /// them flat. `None` keeps the built-in default.
     pub smooth_deg: Option<f64>,
+    /// Store glTF vertex attributes as quantized integers (`KHR_mesh_quantization`) so a web
+    /// GLB is smaller. Off by default; the dequantization transform stays on the node.
+    pub quantize: bool,
 }
 
 /// Options for the glTF 2.0 writers.
@@ -221,6 +224,7 @@ pub fn write_glb_nodes(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, 
         yup: opts.yup,
         deduplicate: false,
         preserve_node_names: true,
+        quantize: opts.settings.quantize,
         ..Default::default()
     };
     let glb = write_scene_glb_bytes_with_options(&wrapped, opts.unit, scene_opts)?;
@@ -228,6 +232,7 @@ pub fn write_glb_nodes(nodes: &[GlbNode], opts: &GlbOptions) -> Result<Vec<u8>, 
         .iter()
         .filter_map(|n| n.extras.clone().map(|e| (n.name, e)))
         .collect();
+    // The scene writer already applied `quantize`, so only provenance is left here.
     add_glb_provenance(&glb, opts.unit, &extras)
 }
 
@@ -244,6 +249,13 @@ pub fn write_glb_bytes_opts_named(
     opts: &GlbOptions,
     name: &str,
 ) -> Result<Vec<u8>, String> {
+    let finish = |glb: Vec<u8>| -> Result<Vec<u8>, String> {
+        if opts.settings.quantize {
+            crate::glb_quantize::quantize_glb(&glb)
+        } else {
+            Ok(glb)
+        }
+    };
     let glb = match prepare_mesh(mesh, &opts.settings) {
         None => write_named_glb_bytes(mesh, opts.yup, opts.unit, name)?,
         Some((m, pivot)) if pivot == Vec3::ZERO => {
@@ -277,6 +289,7 @@ pub fn write_glb_bytes_opts_named(
                     e
                 }
             })?;
+            // `write_glb_nodes` honoured `quantize` already.
             return if asset_decals.is_empty() {
                 Ok(raw)
             } else {
@@ -284,7 +297,7 @@ pub fn write_glb_bytes_opts_named(
             };
         }
     };
-    add_glb_provenance(&glb, opts.unit, &[])
+    finish(add_glb_provenance(&glb, opts.unit, &[])?)
 }
 
 /// Export by extension string into memory bytes; `.glb` honours `opts.settings` (pivot, smoothing).

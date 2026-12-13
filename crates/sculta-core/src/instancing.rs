@@ -809,6 +809,8 @@ pub struct GlbSceneOptions {
     pub gpu_instancing: bool,
     /// Force per-instance named glTF nodes (prevents collapsing into GPU batches).
     pub preserve_node_names: bool,
+    /// Store vertex attributes as quantized integers (`KHR_mesh_quantization`).
+    pub quantize: bool,
 }
 
 impl Default for GlbSceneOptions {
@@ -818,6 +820,7 @@ impl Default for GlbSceneOptions {
             deduplicate: true,
             gpu_instancing: false,
             preserve_node_names: false,
+            quantize: false,
         }
     }
 }
@@ -830,6 +833,7 @@ impl GlbSceneOptions {
             deduplicate: true,
             gpu_instancing: true,
             preserve_node_names: false,
+            quantize: false,
         }
     }
 }

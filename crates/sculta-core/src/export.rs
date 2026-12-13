@@ -1731,7 +1731,11 @@ pub(crate) fn write_grouped_scene_glb(
     out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
     out.extend_from_slice(&0x004E4942u32.to_le_bytes());
     out.extend_from_slice(&bin);
-    Ok(out)
+    if opts.quantize {
+        crate::glb_quantize::quantize_glb(&out)
+    } else {
+        Ok(out)
+    }
 }
 
 /// Export a PolyMesh to binary glTF 2.0 (.glb) with flat/smooth normals,
