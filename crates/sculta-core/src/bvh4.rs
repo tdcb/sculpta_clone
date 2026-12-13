@@ -164,10 +164,14 @@ impl Bvh4 {
         if len == 0 {
             return Self::empty();
         }
+        let mut centers: Vec<Vec3> = Vec::with_capacity(len);
+        for i in 0..len {
+            centers.push(center_key_of(i));
+        }
         let mut indices: Vec<u32> = (0..len as u32).collect();
         let mut nodes: Vec<BvhNode4> = Vec::with_capacity(len / 8 + 2);
         let (_, root_aabb) =
-            Self::build_rec(&mut nodes, &mut indices, 0, len, &aabb_of, &center_key_of);
+            Self::build_rec(&mut nodes, &mut indices, 0, len, &aabb_of, &centers);
         let f32_dist_safe = aabb_fits_f32(&root_aabb);
         Self {
             nodes,
@@ -181,12 +185,12 @@ impl Bvh4 {
         indices: &mut [u32],
         start: usize,
         end: usize,
-        center_key_of: &impl Fn(usize) -> Vec3,
+        centers: &[Vec3],
     ) -> usize {
         let mut cmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut cmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         for &idx in &indices[start..end] {
-            let c = center_key_of(idx as usize);
+            let c = centers[idx as usize];
             cmin = cmin.min(c);
             cmax = cmax.max(c);
         }
@@ -200,8 +204,8 @@ impl Bvh4 {
         };
         let mid = start + (end - start) / 2;
         indices[start..end].select_nth_unstable_by(mid - start, |&a, &b| {
-            let ca = center_key_of(a as usize);
-            let cb = center_key_of(b as usize);
+            let ca = centers[a as usize];
+            let cb = centers[b as usize];
             let (va, vb) = match axis {
                 0 => (ca.x, cb.x),
                 1 => (ca.y, cb.y),
@@ -228,7 +232,7 @@ impl Bvh4 {
         start: usize,
         end: usize,
         aabb_of: &impl Fn(usize) -> Aabb,
-        center_key_of: &impl Fn(usize) -> Vec3,
+        centers: &[Vec3],
     ) -> (u32, Aabb) {
         let node_idx = nodes.len() as u32;
         nodes.push(BvhNode4::EMPTY);
@@ -240,16 +244,16 @@ impl Bvh4 {
                 ranges.push((start + k, start + k + 1));
             }
         } else {
-            let mid = Self::partition_2way(indices, start, end, center_key_of);
+            let mid = Self::partition_2way(indices, start, end, centers);
             if mid - start >= 2 {
-                let lm = Self::partition_2way(indices, start, mid, center_key_of);
+                let lm = Self::partition_2way(indices, start, mid, centers);
                 ranges.push((start, lm));
                 ranges.push((lm, mid));
             } else {
                 ranges.push((start, mid));
             }
             if end - mid >= 2 {
-                let rm = Self::partition_2way(indices, mid, end, center_key_of);
+                let rm = Self::partition_2way(indices, mid, end, centers);
                 ranges.push((mid, rm));
                 ranges.push((rm, end));
             } else {
@@ -266,8 +270,7 @@ impl Bvh4 {
                 node.count[lane] = len as u32;
                 Self::range_aabb(indices, lo, hi, aabb_of)
             } else {
-                let (c_idx, c_bb) =
-                    Self::build_rec(nodes, indices, lo, hi, aabb_of, center_key_of);
+                let (c_idx, c_bb) = Self::build_rec(nodes, indices, lo, hi, aabb_of, centers);
                 node.child[lane] = c_idx;
                 node.count[lane] = 0;
                 c_bb
@@ -352,6 +355,236 @@ impl Bvh4 {
         self.for_each_aabb_overlap(query, eps, |leaf| {
             out.extend_from_slice(leaf);
         });
+    }
+
+    /// Dual-tree 4-wide SIMD self-overlap traversal: visits every leaf with `>= 2` items once as
+    /// `visit(leaf, None)` and every unordered pair of distinct overlapping leaves (within `eps`)
+    /// at most once as `visit(leaf_a, Some(leaf_b))`. Returning `false` aborts early.
+    pub fn for_each_self_overlap_leaf_pair(
+        &self,
+        eps: f64,
+        mut visit: impl FnMut(&[u32], Option<&[u32]>) -> bool,
+    ) {
+        if self.nodes.is_empty() || eps.is_nan() {
+            return;
+        }
+        #[derive(Clone, Copy)]
+        struct PaddedBox {
+            min_x: f32,
+            max_x: f32,
+            min_y: f32,
+            max_y: f32,
+            min_z: f32,
+            max_z: f32,
+        }
+        let max_abs = self
+            .root_aabb
+            .min
+            .x
+            .abs()
+            .max(self.root_aabb.max.x.abs())
+            .max(self.root_aabb.min.y.abs())
+            .max(self.root_aabb.max.y.abs())
+            .max(self.root_aabb.min.z.abs())
+            .max(self.root_aabb.max.z.abs());
+        // Conservative f32 padding absorbs eps + f32 rounding without per-lane f64 conversions.
+        let fast_pad = if self.f32_dist_safe && eps.is_finite() && eps >= 0.0 {
+            Some(f64_to_f32_up(eps + 4.0 * (f32::EPSILON as f64) * max_abs.max(1.0)))
+        } else {
+            None
+        };
+        #[inline]
+        fn pad_lane(node: &BvhNode4, lane: usize, eps: f64, fast_pad: Option<f32>) -> PaddedBox {
+            if let Some(p) = fast_pad {
+                PaddedBox {
+                    min_x: node.min_x[lane] - p,
+                    max_x: node.max_x[lane] + p,
+                    min_y: node.min_y[lane] - p,
+                    max_y: node.max_y[lane] + p,
+                    min_z: node.min_z[lane] - p,
+                    max_z: node.max_z[lane] + p,
+                }
+            } else {
+                PaddedBox {
+                    min_x: f64_to_f32_down(node.min_x[lane] as f64 - eps),
+                    max_x: f64_to_f32_up(node.max_x[lane] as f64 + eps),
+                    min_y: f64_to_f32_down(node.min_y[lane] as f64 - eps),
+                    max_y: f64_to_f32_up(node.max_y[lane] as f64 + eps),
+                    min_z: f64_to_f32_down(node.min_z[lane] as f64 - eps),
+                    max_z: f64_to_f32_up(node.max_z[lane] as f64 + eps),
+                }
+            }
+        }
+        #[inline]
+        fn overlap_mask(q: &PaddedBox, node: &BvhNode4) -> u8 {
+            F32x4::load_slice(&node.max_x)
+                .ge(F32x4::splat(q.min_x))
+                .and(F32x4::splat(q.max_x).ge(F32x4::load_slice(&node.min_x)))
+                .and(F32x4::load_slice(&node.max_y).ge(F32x4::splat(q.min_y)))
+                .and(F32x4::splat(q.max_y).ge(F32x4::load_slice(&node.min_y)))
+                .and(F32x4::load_slice(&node.max_z).ge(F32x4::splat(q.min_z)))
+                .and(F32x4::splat(q.max_z).ge(F32x4::load_slice(&node.min_z)))
+                .bitmask()
+        }
+
+        #[derive(Clone, Copy)]
+        enum Task {
+            SameNode(u32),
+            NodePair(u32, u32),
+            LeafVsNode {
+                leaf_start: u32,
+                leaf_len: u32,
+                q: PaddedBox,
+                node: u32,
+            },
+        }
+
+        let mut stack: Vec<Task> = Vec::with_capacity(128);
+        stack.push(Task::SameNode(0));
+
+        while let Some(task) = stack.pop() {
+            match task {
+                Task::SameNode(ni) => {
+                    let node = self.nodes[ni as usize];
+                    for la in 0..4 {
+                        let ca = node.child[la];
+                        if ca == EMPTY_CHILD {
+                            continue;
+                        }
+                        let cnt_a = node.count[la];
+                        if cnt_a > 0 {
+                            if cnt_a > 1 {
+                                let sa = ca as usize;
+                                if !visit(&self.indices[sa..sa + cnt_a as usize], None) {
+                                    return;
+                                }
+                            }
+                        } else {
+                            stack.push(Task::SameNode(ca));
+                        }
+                        if la == 3 {
+                            continue;
+                        }
+                        let qa = pad_lane(&node, la, eps, fast_pad);
+                        let mut mask = overlap_mask(&qa, &node) & (!0u8 << (la + 1));
+                        while mask != 0 {
+                            let lb = mask.trailing_zeros() as usize;
+                            mask &= mask - 1;
+                            let cb = node.child[lb];
+                            if cb == EMPTY_CHILD {
+                                continue;
+                            }
+                            let cnt_b = node.count[lb];
+                            match (cnt_a > 0, cnt_b > 0) {
+                                (true, true) => {
+                                    let sa = ca as usize;
+                                    let sb = cb as usize;
+                                    if !visit(
+                                        &self.indices[sa..sa + cnt_a as usize],
+                                        Some(&self.indices[sb..sb + cnt_b as usize]),
+                                    ) {
+                                        return;
+                                    }
+                                }
+                                (false, false) => stack.push(Task::NodePair(ca, cb)),
+                                (true, false) => stack.push(Task::LeafVsNode {
+                                    leaf_start: ca,
+                                    leaf_len: cnt_a,
+                                    q: qa,
+                                    node: cb,
+                                }),
+                                (false, true) => stack.push(Task::LeafVsNode {
+                                    leaf_start: cb,
+                                    leaf_len: cnt_b,
+                                    q: pad_lane(&node, lb, eps, fast_pad),
+                                    node: ca,
+                                }),
+                            }
+                        }
+                    }
+                }
+                Task::NodePair(na, nb) => {
+                    let node_a = self.nodes[na as usize];
+                    let node_b = self.nodes[nb as usize];
+                    for la in 0..4 {
+                        let ca = node_a.child[la];
+                        if ca == EMPTY_CHILD {
+                            continue;
+                        }
+                        let cnt_a = node_a.count[la];
+                        let qa = pad_lane(&node_a, la, eps, fast_pad);
+                        let mut mask = overlap_mask(&qa, &node_b);
+                        while mask != 0 {
+                            let lb = mask.trailing_zeros() as usize;
+                            mask &= mask - 1;
+                            let cb = node_b.child[lb];
+                            if cb == EMPTY_CHILD {
+                                continue;
+                            }
+                            let cnt_b = node_b.count[lb];
+                            match (cnt_a > 0, cnt_b > 0) {
+                                (true, true) => {
+                                    let sa = ca as usize;
+                                    let sb = cb as usize;
+                                    if !visit(
+                                        &self.indices[sa..sa + cnt_a as usize],
+                                        Some(&self.indices[sb..sb + cnt_b as usize]),
+                                    ) {
+                                        return;
+                                    }
+                                }
+                                (false, false) => stack.push(Task::NodePair(ca, cb)),
+                                (true, false) => stack.push(Task::LeafVsNode {
+                                    leaf_start: ca,
+                                    leaf_len: cnt_a,
+                                    q: qa,
+                                    node: cb,
+                                }),
+                                (false, true) => stack.push(Task::LeafVsNode {
+                                    leaf_start: cb,
+                                    leaf_len: cnt_b,
+                                    q: pad_lane(&node_b, lb, eps, fast_pad),
+                                    node: ca,
+                                }),
+                            }
+                        }
+                    }
+                }
+                Task::LeafVsNode {
+                    leaf_start,
+                    leaf_len,
+                    q,
+                    node: ni,
+                } => {
+                    let node = self.nodes[ni as usize];
+                    let mut mask = overlap_mask(&q, &node);
+                    let sa = leaf_start as usize;
+                    let leaf_a = &self.indices[sa..sa + leaf_len as usize];
+                    while mask != 0 {
+                        let lb = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        let cb = node.child[lb];
+                        if cb == EMPTY_CHILD {
+                            continue;
+                        }
+                        let cnt_b = node.count[lb];
+                        if cnt_b > 0 {
+                            let sb = cb as usize;
+                            if !visit(leaf_a, Some(&self.indices[sb..sb + cnt_b as usize])) {
+                                return;
+                            }
+                        } else {
+                            stack.push(Task::LeafVsNode {
+                                leaf_start,
+                                leaf_len,
+                                q,
+                                node: cb,
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Traverse all leaf slices hit by a positive-octant ray (`inv_dir > 0` on all 3 axes) with
@@ -850,5 +1083,77 @@ mod tests {
             (bvh_best - exact_best).abs() <= 1e-12,
             "bvh_best={bvh_best} exact_best={exact_best}"
         );
+    }
+
+    #[test]
+    fn bvh4_self_overlap_matches_brute_force_uniquely() {
+        let boxes: Vec<Aabb> = (0..131)
+            .map(|i| {
+                let x = ((i * 29) % 19) as f64 * 0.35 - 3.0;
+                let y = ((i * 43) % 17) as f64 * 0.35 - 2.5;
+                let z = ((i * 61) % 13) as f64 * 0.35 - 2.0;
+                Aabb {
+                    min: Vec3::new(x, y, z),
+                    max: Vec3::new(x + 0.52, y + 0.48, z + 0.44),
+                }
+            })
+            .collect();
+        let eps = 1e-4;
+        let bvh = Bvh4::build(
+            boxes.len(),
+            |i| boxes[i],
+            |i| boxes[i].min + boxes[i].max,
+        );
+
+        let mut seen = std::collections::HashSet::new();
+        let mut overlapped = std::collections::HashSet::new();
+        bvh.for_each_self_overlap_leaf_pair(eps, |la, lb_opt| {
+            match lb_opt {
+                None => {
+                    for p in 0..la.len() {
+                        for q in (p + 1)..la.len() {
+                            let a = la[p].min(la[q]);
+                            let b = la[p].max(la[q]);
+                            assert!(seen.insert((a, b)), "duplicate same-leaf pair ({a}, {b})");
+                            if boxes[a as usize].overlaps(&boxes[b as usize], eps) {
+                                overlapped.insert((a, b));
+                            }
+                        }
+                    }
+                }
+                Some(lb) => {
+                    for &ia in la {
+                        for &ib in lb {
+                            assert_ne!(ia, ib);
+                            let a = ia.min(ib);
+                            let b = ia.max(ib);
+                            assert!(seen.insert((a, b)), "duplicate cross-leaf pair ({a}, {b})");
+                            if boxes[a as usize].overlaps(&boxes[b as usize], eps) {
+                                overlapped.insert((a, b));
+                            }
+                        }
+                    }
+                }
+            }
+            true
+        });
+
+        let mut brute = std::collections::HashSet::new();
+        for i in 0..boxes.len() {
+            for j in (i + 1)..boxes.len() {
+                if boxes[i].overlaps(&boxes[j], eps) {
+                    brute.insert((i as u32, j as u32));
+                }
+            }
+        }
+        assert_eq!(overlapped, brute);
+
+        // Early abort stops immediately.
+        let mut visits = 0usize;
+        bvh.for_each_self_overlap_leaf_pair(eps, |_, _| {
+            visits += 1;
+            false
+        });
+        assert_eq!(visits, 1);
     }
 }

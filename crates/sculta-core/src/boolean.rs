@@ -199,6 +199,16 @@ impl TriBvh {
         self.bvh.query_aabb(query, eps, out);
     }
 
+    /// Dual-tree self-overlap traversal over all leaf pairs within `eps`.
+    #[inline]
+    fn for_each_self_overlap_leaf_pair(
+        &self,
+        eps: f64,
+        visit: impl FnMut(&[u32], Option<&[u32]>) -> bool,
+    ) {
+        self.bvh.for_each_self_overlap_leaf_pair(eps, visit);
+    }
+
     /// Fast O(log N) exact ray-parity inside test along a non-axis-aligned golden-ratio ray
     /// accelerated by 4-wide SIMD [`Bvh4`] child pruning. If ray 1 grazes an edge/vertex, tries a
     /// second independent irrational ray before falling back to exact Generalized Winding Number.
@@ -7546,7 +7556,7 @@ fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64
     let aabb_eps = SI_AABB_EPS;
 
     let mut tris: Vec<Tri> = Vec::with_capacity(mesh.faces.len() * 2);
-    let mut tri_v: Vec<[usize; 3]> = Vec::with_capacity(mesh.faces.len() * 2);
+    let mut tri_v: Vec<[u32; 3]> = Vec::with_capacity(mesh.faces.len() * 2);
     for fi in 0..mesh.faces.len() {
         for [a, b, c] in mesh.triangulate_face(fi) {
             if a == b || b == c || c == a {
@@ -7556,7 +7566,7 @@ fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64
                 Tri::from_verts_rel(xf(mesh.verts[a]), xf(mesh.verts[b]), xf(mesh.verts[c]))
             {
                 tris.push(t);
-                tri_v.push([a, b, c]);
+                tri_v.push([a as u32, b as u32, c as u32]);
             }
         }
     }
@@ -7565,33 +7575,108 @@ fn self_intersection_pass(mesh: &PolyMesh, frame: Option<[Vec3; 3]>, budget: u64
         return (OverlapCheck::Clear, None);
     }
     let bvh = TriBvh::build(&tris);
-    let mut hits: Vec<u32> = Vec::with_capacity(32);
+    let mut found: Option<Vec3> = None;
+    let mut exceeded = false;
 
-    for i in 0..nt {
-        let vi = tri_v[i];
-        let ti = &tris[i];
-        bvh.query_aabb(&ti.aabb, aabb_eps, &mut hits);
-        work = work.saturating_add(hits.len() as u64 + 1);
-        if work > budget {
-            return (OverlapCheck::Unverified, None);
-        }
-        for &j_u32 in &hits {
-            let j = j_u32 as usize;
-            if j <= i {
-                continue;
+    #[inline]
+    fn shares_vert_u32(a: [u32; 3], b: [u32; 3]) -> bool {
+        a[0] == b[0]
+            || a[0] == b[1]
+            || a[0] == b[2]
+            || a[1] == b[0]
+            || a[1] == b[1]
+            || a[1] == b[2]
+            || a[2] == b[0]
+            || a[2] == b[1]
+            || a[2] == b[2]
+    }
+
+    bvh.for_each_self_overlap_leaf_pair(aabb_eps, |leaf_a, leaf_b_opt| {
+        match leaf_b_opt {
+            None => {
+                let n = leaf_a.len();
+                work = work.saturating_add((n * n.saturating_sub(1) / 2) as u64 + 1);
+                if work > budget {
+                    exceeded = true;
+                    return false;
+                }
+                for p in 0..n {
+                    let i = leaf_a[p] as usize;
+                    let vi = tri_v[i];
+                    let ti = &tris[i];
+                    for &jb in &leaf_a[p + 1..n] {
+                        let j = jb as usize;
+                        let vj = tri_v[j];
+                        if shares_vert_u32(vi, vj) {
+                            continue;
+                        }
+                        let tj = &tris[j];
+                        if !ti.aabb.overlaps(&tj.aabb, aabb_eps) {
+                            continue;
+                        }
+                        let viu = [vi[0] as usize, vi[1] as usize, vi[2] as usize];
+                        let vju = [vj[0] as usize, vj[1] as usize, vj[2] as usize];
+                        if si_pair_overlaps(viu, ti, vju, tj) {
+                            found = Some(
+                                (mesh.verts[viu[0]]
+                                    + mesh.verts[viu[1]]
+                                    + mesh.verts[viu[2]]
+                                    + mesh.verts[vju[0]]
+                                    + mesh.verts[vju[1]]
+                                    + mesh.verts[vju[2]])
+                                    * (1.0 / 6.0),
+                            );
+                            return false;
+                        }
+                    }
+                }
             }
-            let vj = tri_v[j];
-            if si_pair_overlaps(vi, ti, vj, &tris[j]) {
-                let witness = (mesh.verts[vi[0]]
-                    + mesh.verts[vi[1]]
-                    + mesh.verts[vi[2]]
-                    + mesh.verts[vj[0]]
-                    + mesh.verts[vj[1]]
-                    + mesh.verts[vj[2]])
-                    * (1.0 / 6.0);
-                return (OverlapCheck::Overlap, Some(witness));
+            Some(leaf_b) => {
+                work = work.saturating_add((leaf_a.len() * leaf_b.len()) as u64 + 1);
+                if work > budget {
+                    exceeded = true;
+                    return false;
+                }
+                for &ia in leaf_a {
+                    let i = ia as usize;
+                    let vi = tri_v[i];
+                    let ti = &tris[i];
+                    for &jb in leaf_b {
+                        let j = jb as usize;
+                        let vj = tri_v[j];
+                        if shares_vert_u32(vi, vj) {
+                            continue;
+                        }
+                        let tj = &tris[j];
+                        if !ti.aabb.overlaps(&tj.aabb, aabb_eps) {
+                            continue;
+                        }
+                        let viu = [vi[0] as usize, vi[1] as usize, vi[2] as usize];
+                        let vju = [vj[0] as usize, vj[1] as usize, vj[2] as usize];
+                        if si_pair_overlaps(viu, ti, vju, tj) {
+                            found = Some(
+                                (mesh.verts[viu[0]]
+                                    + mesh.verts[viu[1]]
+                                    + mesh.verts[viu[2]]
+                                    + mesh.verts[vju[0]]
+                                    + mesh.verts[vju[1]]
+                                    + mesh.verts[vju[2]])
+                                    * (1.0 / 6.0),
+                            );
+                            return false;
+                        }
+                    }
+                }
             }
         }
+        true
+    });
+
+    if let Some(witness) = found {
+        return (OverlapCheck::Overlap, Some(witness));
+    }
+    if exceeded {
+        return (OverlapCheck::Unverified, None);
     }
     (OverlapCheck::Clear, None)
 }
