@@ -304,13 +304,16 @@ async function main() {
     }
 
     if (renderPath) outPaths.push(renderPath);
+    // Let the renderer validate the view before any earlier mesh can be overwritten.
     let pngBytes;
+    if (outPaths.some(path => extname(path).toLowerCase() === ".png")) {
+      pngBytes = exportScene
+        ? session.exportScenePngBytes(renderSize, renderView)
+        : session.exportBytes("png", { size: renderSize, view: renderView });
+    }
     for (const outPath of outPaths) {
       const ext = extname(outPath).replace(/^\./, "").toLowerCase();
       if (ext === "png") {
-        pngBytes ??= exportScene
-          ? session.exportScenePngBytes(renderSize, renderView)
-          : session.exportBytes("png", { size: renderSize, view: renderView });
         await writeFile(outPath, pngBytes);
       } else {
         const format = ext === "blend" ? "glb" : ext;

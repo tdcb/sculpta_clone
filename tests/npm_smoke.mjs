@@ -390,6 +390,16 @@ section(flange, 0.0)
   const preserved = join(tmp, "existing.GLB");
   writeFileSync(preserved, "previous export");
   for (const flags of [[], ["--scene"]]) {
+    const preview = join(tmp, "invalid-view.PNG");
+    for (const option of ["--render", "-o"]) {
+      const result = spawnSync(process.execPath, [
+        cli, "eval", ...flags, "--json", "-o", preserved, option, preview, "--view", "typo",
+      ], boxInput);
+      assert.equal(result.status, 1);
+      assert.match(JSON.parse(result.stdout).error, /unknown render view 'typo'/);
+      assert.equal(readFileSync(preserved, "utf8"), "previous export");
+      assert.equal(existsSync(preview), false);
+    }
     for (const bad of ["unsupported.fbx", "no-extension"]) {
       const path = join(tmp, bad);
       const result = spawnSync(process.execPath, [cli, "eval", ...flags, "--json", "-o", preserved, "-o", path], boxInput);
