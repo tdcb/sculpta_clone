@@ -703,7 +703,28 @@ section(flange, 0.0)
     });
     assert.ok(out.includes("WT=ok") && out.includes("NM=0"), `SKILL.md recipe ${i + 1} failed: ${out}`);
   }
-  console.log(`PASS 4/5: SKILL.md (${recipes.length}/${recipes.length} recipes verified on WASM CLI)`);
+  // Documented list-of-mesh forms (#372): a list acts as its boolean union wherever a
+  // mesh is expected. The published sculta-3d@0.4.6 WASM rejected these while main accepted them.
+  const listMeshForms = [
+    "a = union([sphere(0.1, at=(k*0.15,0,0)) for k in range(3)])",
+    "a = sphere(0.1) | add([sphere(0.1, at=(k*0.15,0,0)) for k in range(1,3)])",
+    "a = [sphere(0.1, at=(k*0.15,0,0)) for k in range(3)] | flat()",
+    "_holes = [cyl(0.1, 1, at=(x, 0, 0)) for x in range(-1, 2)]\nplate = box(1, 1, 0.4) | cut(_holes)",
+  ];
+  for (const form of listMeshForms) {
+    const out = execFileSync(process.execPath, [cli, "eval", "--strict"], {
+      input: form,
+      encoding: "utf-8",
+    });
+    assert.ok(out.includes("WT=ok") && out.includes("NM=0"), `list-of-mesh form failed: ${form}\n${out}`);
+  }
+  // One version for the npm package and the Rust workspace, so a published build cannot
+  // claim main's version while behaving differently (#372).
+  const workspaceVersion = readFileSync(join(ROOT, "Cargo.toml"), "utf-8").match(/^version = "([^"]+)"/m)[1];
+  assert.equal(pkgVersion, workspaceVersion, "package.json and Cargo.toml versions must agree");
+  console.log(
+    `PASS 4/5: SKILL.md (${recipes.length}/${recipes.length} recipes + ${listMeshForms.length} list-of-mesh forms verified on WASM CLI)`
+  );
 
   // 4. MCP stdio server bin/sculta-mcp.mjs (full native parity: fused eval+out, batch paths[], view, inspect(part), delta-first, staleness, --log)
   const mcpGlb = join(tmp, "mcp.glb");

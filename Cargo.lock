@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-cli"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "sculta-core",
  "sculta-lang",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-core"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-lang"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "sculta-core",
  "serde_json",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-mcp"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "sculta-core",
  "sculta-lang",
@@ -93,7 +93,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-server"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "sculta-core",
  "sculta-lang",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-wasm"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "sculta-core",
  "sculta-lang",

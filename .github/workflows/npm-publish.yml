@@ -25,6 +25,13 @@ jobs:
       - name: Build and optimize wasm/sculta.wasm from source
         run: npm run build:wasm && ls -lh wasm/sculta.wasm
       - run: npm test
+      - name: Refuse to publish an already published version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "sculta-3d@$version" version >/dev/null 2>&1; then
+            echo "::error::sculta-3d@$version is already on npm; bump package.json before publishing."
+            exit 1
+          fi
       - run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

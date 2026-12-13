@@ -1,6 +1,6 @@
 # CLI reference (sculta and sculta)
 
-Sculta ships two command-line executables backed by the same `sculta-lang` and `sculta-core` crates (`v0.4.6`):
+Sculta ships two command-line executables backed by the same `sculta-lang` and `sculta-core` crates (`v0.4.7`):
 
 - `sculta`: native Rust binary compiled from `crates/sculta-cli/src/main.rs`.
 - `sculta` (alias `sculta` inside the npm package): Node.js (`>=18.0.0`) WebAssembly wrapper at `bin/sculta.mjs`.
@@ -16,7 +16,7 @@ Sculta ships two command-line executables backed by the same `sculta-lang` and `
 | `inspect` | Yes | No | Inspect invariants and features of a mesh file. |
 | `spec` | Yes | Yes | Print the compiled `Sculta-Pipe` or `Sculta-DSL` specification, a progressive `--topic` spec, or the `--gbnf` grammar. |
 | `mcp` | Separate binary (`sculta-mcp`) | Yes (`sculta mcp` / `sculta-mcp`) | Start the stdio JSON-RPC 2.0 MCP server. |
-| `version` / `--version` / `-V` | Yes | Yes | Print the CLI version string (`sculta 0.4.6`). |
+| `version` / `--version` / `-V` | Yes | Yes | Print the CLI version string (`sculta 0.4.7`). |
 | `help` / `--help` / `-h` | Yes | Yes | Print usage summary. |
 
 Run `sculta help <subcommand>` or `sculta <subcommand> --help` (also `-h`) for focused usage.
