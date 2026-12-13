@@ -522,7 +522,7 @@ fn mix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// A `rand` argument must be a whole number within 2^32. Platform maths (`sin`, `cos`, `atan2`, `pow`)
+/// A `rand` argument (and the `seed` of `noise`) must be a whole number within 2^32. Platform maths (`sin`, `cos`, `atan2`, `pow`)
 /// can differ in the last bit between native and WASM; below 2^32 that cannot turn one whole number into
 /// another, so such a value passed straight in fails on at least one target (from 2^52 up every double is
 /// whole). A whole number computed from it (`round`, a subtraction) can still differ between targets.
@@ -543,6 +543,85 @@ fn seeded_rand(i: f64, seed: f64) -> f64 {
             ^ mix64(pipe_expr::no_negative_zero(seed).to_bits()),
     );
     (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Fixed offsets move a whole-number input grid off the lattice: at a lattice point gradient noise
+/// is exactly zero, which would map to 0.5 everywhere. Plain literals, not platform maths, keep the
+/// result identical on native and WASM.
+const NOISE_OFFSET: [f64; 3] = [19.19, 7.77, 3.33];
+
+/// The quintic fade `6t^5 - 15t^4 + 10t^3`: zero slope and curvature at both ends, so neighbouring
+/// cells meet smoothly. Made of only `+ - *`, so every target rounds it the same way.
+fn noise_fade(t: f64) -> f64 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+/// One of Perlin's 12 cube-edge gradients, each of length sqrt(2), chosen by the corner hash.
+fn noise_gradient(h: u64) -> [f64; 3] {
+    const GRADIENTS: [[f64; 3]; 12] = [
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [-1.0, -1.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [-1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+        [-1.0, 0.0, -1.0],
+        [0.0, 1.0, 1.0],
+        [0.0, -1.0, 1.0],
+        [0.0, 1.0, -1.0],
+        [0.0, -1.0, -1.0],
+    ];
+    GRADIENTS[(h % GRADIENTS.len() as u64) as usize]
+}
+
+/// Hash of one lattice corner and the seed, with the same SplitMix64 finaliser `rand` uses.
+fn noise_corner_hash(i: f64, j: f64, k: f64, seed: f64) -> u64 {
+    let bits = |v: f64| pipe_expr::no_negative_zero(v).to_bits();
+    mix64(bits(i) ^ mix64(bits(j) ^ mix64(bits(k) ^ mix64(bits(seed)))))
+}
+
+/// The corner's gradient dotted with the vector from that corner to the sample point.
+fn noise_corner(i: f64, j: f64, k: f64, seed: f64, dx: f64, dy: f64, dz: f64) -> f64 {
+    let g = noise_gradient(noise_corner_hash(i, j, k, seed));
+    g[0] * dx + g[1] * dy + g[2] * dz
+}
+
+/// `noise(x, y, z, seed)`: improved Perlin gradient noise in `[0, 1]`, smooth in every argument and
+/// fixed by the seed. It is made of only `+ - *` and `floor`, so the same arguments give the same
+/// bits on native and WASM, whatever the call order.
+fn seeded_noise(x: f64, y: f64, z: f64, seed: f64) -> f64 {
+    let x = x + NOISE_OFFSET[0];
+    let y = y + NOISE_OFFSET[1];
+    let z = z + NOISE_OFFSET[2];
+    let (i, j, k) = (x.floor(), y.floor(), z.floor());
+    let (fx, fy, fz) = (x - i, y - j, z - k);
+    let (u, v, w) = (noise_fade(fx), noise_fade(fy), noise_fade(fz));
+    let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    let (n000, n100) = (
+        noise_corner(i, j, k, seed, fx, fy, fz),
+        noise_corner(i + 1.0, j, k, seed, fx - 1.0, fy, fz),
+    );
+    let (n010, n110) = (
+        noise_corner(i, j + 1.0, k, seed, fx, fy - 1.0, fz),
+        noise_corner(i + 1.0, j + 1.0, k, seed, fx - 1.0, fy - 1.0, fz),
+    );
+    let (n001, n101) = (
+        noise_corner(i, j, k + 1.0, seed, fx, fy, fz - 1.0),
+        noise_corner(i + 1.0, j, k + 1.0, seed, fx - 1.0, fy, fz - 1.0),
+    );
+    let (n011, n111) = (
+        noise_corner(i, j + 1.0, k + 1.0, seed, fx, fy - 1.0, fz - 1.0),
+        noise_corner(i + 1.0, j + 1.0, k + 1.0, seed, fx - 1.0, fy - 1.0, fz - 1.0),
+    );
+    let n = lerp(
+        lerp(lerp(n000, n100, u), lerp(n010, n110, u), v),
+        lerp(lerp(n001, n101, u), lerp(n011, n111, u), v),
+        w,
+    );
+    // Improved noise with sqrt(2)-length gradients stays inside [-1, 1]; the clamp keeps the
+    // documented range exact even at the extremes.
+    (0.5 + 0.5 * n).clamp(0.0, 1.0)
 }
 
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -621,6 +700,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "atan2" => 2,
         "floor" | "ceil" | "round" => 1,
         "pow" | "rand" => 2,
+        "noise" => 4,
         "clamp" => 3,
         "len" | "sum" => 1,
         "bezier" => 2,
@@ -797,6 +877,7 @@ const CALL_NAMES: &[&str] = &[
     "clamp",
     "pow",
     "rand",
+    "noise",
     "len",
     "sum",
 ];
@@ -934,6 +1015,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "clamp" => &["x", "lo", "hi"],
         "pow" => &["base", "exp"],
         "rand" => &["i", "seed"],
+        "noise" => &["x", "y", "z", "seed"],
         "len" | "sum" => &["xs", "list"],
         "bezier" => &["points", "pts", "segs", "segments"],
         "nurbs" | "bspline" => &[
@@ -2283,6 +2365,13 @@ impl<'a> Parser<'a> {
                 let i = rand_arg(get_num(0, "i", None)?, "i", &ctx)?;
                 let seed = rand_arg(get_num(1, "seed", Some(0.0))?, "seed", &ctx)?;
                 return Ok(Val::Num(seeded_rand(i, seed)));
+            }
+            "noise" => {
+                let x = get_num(0, "x", None)?;
+                let y = get_num(1, "y", Some(0.0))?;
+                let z = get_num(2, "z", Some(0.0))?;
+                let seed = rand_arg(get_num(3, "seed", Some(0.0))?, "seed", &ctx)?;
+                return finite_result(seeded_noise(x, y, z, seed), &ctx);
             }
             "len" | "sum" => {
                 // Both keyword aliases name the same input as position zero.
