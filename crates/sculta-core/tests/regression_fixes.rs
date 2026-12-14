@@ -793,6 +793,35 @@ fn test_auto_smooth_default_propagation_and_smooth_render() {
 }
 
 #[test]
+fn nurbs_quarter_circle_is_independent_of_weight_scale() {
+    use sculta_core::curves::eval_nurbs_3d;
+    use std::f64::consts::FRAC_1_SQRT_2;
+
+    // A rational quadratic circular arc. Equal weights would give a parabola instead.
+    let ctrl = [Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y];
+    for scale in [1.0, 1e-12, 1e-310, 1e308] {
+        let weights = [scale, FRAC_1_SQRT_2 * scale, scale];
+        let arc = eval_nurbs_3d(&ctrl, Some(&weights), 2, 16).expect("arc");
+        assert_eq!(arc[0], Vec3::X);
+        assert_eq!(arc[16], Vec3::Y);
+        for point in arc {
+            assert!((point.len() - 1.0).abs() < 1e-12, "{point:?} at {scale}");
+        }
+    }
+}
+
+#[test]
+fn inactive_nurbs_weights_do_not_affect_the_current_span() {
+    use sculta_core::curves::eval_nurbs_3d;
+
+    let ctrl = [Vec3::ZERO, Vec3::X, Vec3::X * 2.0];
+    let weights = [1e-12, 3e-12, 1e308];
+    let path = eval_nurbs_3d(&ctrl, Some(&weights), 1, 4).expect("linear spans");
+    assert!((path[1].x - 0.75).abs() < 1e-12);
+    assert!(path.iter().all(|p| p.is_finite()));
+}
+
+#[test]
 fn test_concave_loft_alignment_hollow_loft_and_3d_sheet() {
     use sculta_core::boolean::has_self_intersections;
     use sculta_core::invariants::MeshInvariants;

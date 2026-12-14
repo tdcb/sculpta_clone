@@ -86,15 +86,37 @@ pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs
             }
             basis = next;
         }
+        // Rational curves depend on weight ratios. Scale only by active weights:
+        // a very large control weight outside this span must not erase this sample.
+        let weight = |i: usize| {
+            let w = weights.and_then(|ws| ws.get(i)).copied().unwrap_or(1.0);
+            if w.is_finite() && w > 0.0 {
+                w
+            } else {
+                1e-6
+            }
+        };
+        let scale = if weights.is_some() {
+            basis
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| **b > 0.0)
+                .map(|(i, _)| weight(i))
+                .fold(0.0, f64::max)
+        } else {
+            1.0
+        };
         let mut num = Vec3::ZERO;
         let mut den = 0.0f64;
         for i in 0..n {
-            let w = weights.and_then(|ws| ws.get(i).copied()).unwrap_or(1.0).max(1e-6);
-            let bw = basis[i] * w;
+            if basis[i] == 0.0 {
+                continue;
+            }
+            let bw = basis[i] * (weight(i) / scale);
             num += ctrl[i] * bw;
             den += bw;
         }
-        out.push(if den.abs() > 1e-12 { num / den } else { ctrl[n - 1] });
+        out.push(if den > 0.0 { num / den } else { ctrl[n - 1] });
     }
     if let Some(last) = out.last_mut() {
         *last = ctrl[n - 1];
