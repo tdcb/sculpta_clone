@@ -55,7 +55,7 @@ Zero runtime dependencies and zero top-level `node:*` imports.
 ### Exported TypeScript types (`lib/index.d.ts`)
 
 - `WasmSource`: `WebAssembly.Module | WebAssembly.Instance | ScultaEngine | ArrayBuffer | ArrayBufferView | Response | URL | string` (or a `Promise` resolving to any of those).
-- `LoadScultaOptions`: `{ fresh?: boolean }` (`fresh: true` creates a new `WebAssembly.Instance` instead of reusing the cached engine).
+- `LoadScultaOptions`: `{ fresh?: boolean }` (`fresh: true` creates a new `WebAssembly.Instance` instead of reusing the cached engine). An engine returned by `loadSculta()` retains its compiled module, so it can be passed back with `{ fresh: true }`; a raw `WebAssembly.Instance` or manually constructed `ScultaEngine` cannot be re-instantiated without the original module, bytes, or URL.
 - `SessionEvalOptions`: `{ dialect?: ScultaDialect; strict?: boolean; unit?: ScultaUnit | string }` (`strict` defaults to `true`, `dialect` defaults to `"pipe"`).
 - `EvalOptions extends SessionEvalOptions`: adds `{ wasm?: WasmSource }`.
 - `ExportOptions extends EvalOptions`: adds `{ part?: string; size?: number }`.
@@ -77,7 +77,7 @@ Zero runtime dependencies and zero top-level `node:*` imports.
 - `session.exportSceneBytes(): Uint8Array`: exports all named parts as a multi-node `.glb` scene graph.
 - `session.invariants(part?: string): ScultaInvariants`: returns structured invariants for the specified or last-modified part.
 - `session.free(): void`: releases the WASM-allocated session handle.
-- **Trap recovery:** If any WASM call throws `WebAssembly.RuntimeError` (e.g. out-of-memory), `ScultaEngine` automatically evicts itself from internal caches so subsequent calls instantiate a clean `WebAssembly.Instance`.
+- **Trap recovery:** If any WASM call throws `WebAssembly.RuntimeError` (e.g. out-of-memory), `ScultaEngine` marks itself trapped and evicts itself from internal caches. Top-level helpers then instantiate a clean `WebAssembly.Instance` from the retained module, including when the trapped engine was passed through `{ wasm: engine }`. Recovery requires an engine created by `loadSculta()` from a module, bytes, `Response`, path, or URL; raw `WebAssembly.Instance` inputs and manually constructed engines do not retain a module, so pass the original module, bytes, or URL to recover.
 
 ## `sculta-server` HTTP/1.1 API (opt-in crate)
 

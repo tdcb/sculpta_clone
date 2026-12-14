@@ -65,7 +65,7 @@ export default {
 };
 ```
 
-If an isolate ever encounters a `WebAssembly.RuntimeError` (such as out-of-memory), `sculta` automatically evicts the poisoned WASM instance from its cache so the next request recovers cleanly on a fresh `WebAssembly.Instance`.
+If an isolate ever encounters a `WebAssembly.RuntimeError` (such as out-of-memory), `sculta` marks the poisoned engine as trapped and evicts it from its cache. The next top-level helper call recovers on a fresh `WebAssembly.Instance` created from the retained module, even when the trapped engine was passed through `{ wasm: engine }`. Engines created from a raw `WebAssembly.Instance` or constructed manually do not retain a module; keep the original module, bytes, or URL and pass that source to recover.
 
 ## Vercel Edge, Netlify Edge, Fastly, and Browsers
 
