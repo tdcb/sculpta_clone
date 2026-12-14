@@ -54,6 +54,26 @@ fn percent_binds_like_multiply_and_divide_from_the_left() {
 }
 
 #[test]
+fn floor_division_snaps_halfway_quotients_toward_negative_infinity() {
+    // The intermediate quotient is exactly 4093314243283124.5. Python-compatible
+    // floor division keeps the lower integer instead of rounding the half away from zero.
+    for (expr, expected) in [
+        ("5 // 2", 2.0),
+        ("7 // 2", 3.0),
+        ("-5 // 2", -3.0),
+        ("-7 // 2", -4.0),
+        ("5 // -2", -3.0),
+        ("-5 // -2", 2.0),
+    ] {
+        assert_num(expr, expected);
+    }
+    assert_num(
+        "-217731946311.45627 // -5.319209163301863e-05",
+        4093314243283124.0,
+    );
+}
+
+#[test]
 fn percent_by_zero_is_an_arithmetic_error() {
     assert_eq!(err("x = 2\nv = x % 0"), "line 2: arithmetic: '%' by zero");
     assert_eq!(err("v = 1 / 0"), "line 1: arithmetic: non-finite numeric result (inf)");

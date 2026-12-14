@@ -22,7 +22,19 @@ pub(crate) fn floored_div(a: f64, b: f64) -> Option<f64> {
     if rem != 0.0 && (b < 0.0) != (rem < 0.0) {
         div -= 1.0;
     }
-    Some(no_negative_zero(div.round()))
+    // Snap to the nearest integer with exact halves toward negative infinity,
+    // matching Python's float floor division instead of f64::round()'s halves-away rule.
+    let div = if div == 0.0 {
+        0.0
+    } else {
+        let floored = div.floor();
+        if div - floored > 0.5 {
+            floored + 1.0
+        } else {
+            floored
+        }
+    };
+    Some(no_negative_zero(div))
 }
 
 /// `a % b` as in Python: remainder takes the sign of `b`, so `-1 % 3` is 2. `None` when `b` is 0.
