@@ -388,6 +388,89 @@ pub(crate) fn triangulate_polygon_with_holes_2d(
     ear_clip_2d(&stitched_pts, &stitched_idx)
 }
 
+fn point_on_segment_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> bool {
+    if cross2d(a, b, p) != 0.0 {
+        return false;
+    }
+    p.0 >= a.0.min(b.0)
+        && p.0 <= a.0.max(b.0)
+        && p.1 >= a.1.min(b.1)
+        && p.1 <= a.1.max(b.1)
+}
+
+/// Unlike `segs_properly_intersect`, this also treats endpoint touching and collinear overlap as
+/// intersection. Sketch loops must be disjoint everywhere except at adjacent edges' shared end.
+fn segments_intersect_2d(
+    a: (f64, f64),
+    b: (f64, f64),
+    c: (f64, f64),
+    d: (f64, f64),
+) -> bool {
+    if a.0.max(b.0) < c.0.min(d.0)
+        || c.0.max(d.0) < a.0.min(b.0)
+        || a.1.max(b.1) < c.1.min(d.1)
+        || c.1.max(d.1) < a.1.min(b.1)
+    {
+        return false;
+    }
+    let ab_c = cross2d(a, b, c);
+    let ab_d = cross2d(a, b, d);
+    let cd_a = cross2d(c, d, a);
+    let cd_b = cross2d(c, d, b);
+    if ((ab_c > 0.0 && ab_d < 0.0) || (ab_c < 0.0 && ab_d > 0.0))
+        && ((cd_a > 0.0 && cd_b < 0.0) || (cd_a < 0.0 && cd_b > 0.0))
+    {
+        return true;
+    }
+    (ab_c == 0.0 && point_on_segment_2d(c, a, b))
+        || (ab_d == 0.0 && point_on_segment_2d(d, a, b))
+        || (cd_a == 0.0 && point_on_segment_2d(a, c, d))
+        || (cd_b == 0.0 && point_on_segment_2d(b, c, d))
+}
+
+fn validate_loop_2d(pts: &[(f64, f64)], what: &str) -> Result<(), String> {
+    if pts.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
+        return Err(format!("extrude2d {what} contains non-finite coordinates"));
+    }
+    let area = poly_area_2d(pts);
+    if !area.is_finite() || area == 0.0 {
+        return Err(format!("extrude2d {what} must have non-zero area"));
+    }
+    let n = pts.len();
+    for i in 0..n {
+        let prev = pts[(i + n - 1) % n];
+        let curr = pts[i];
+        let next = pts[(i + 1) % n];
+        if curr == prev || curr == next {
+            return Err(format!("extrude2d {what} contains duplicate adjacent points"));
+        }
+        // Collinear points are harmless, but an immediate reversal overlaps two edges.
+        let ab = (curr.0 - prev.0, curr.1 - prev.1);
+        let bc = (next.0 - curr.0, next.1 - curr.1);
+        if cross2d(prev, curr, next) == 0.0 && ab.0 * bc.0 + ab.1 * bc.1 < 0.0 {
+            return Err(format!("extrude2d {what} contains a backtracking edge"));
+        }
+        for j in (i + 1)..n {
+            if j == i + 1 || (i == 0 && j == n - 1) {
+                continue;
+            }
+            if segments_intersect_2d(curr, next, pts[j], pts[(j + 1) % n]) {
+                return Err(format!(
+                    "extrude2d {what} self-intersects or touches itself"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn loops_intersect_2d(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+    (0..a.len()).any(|i| {
+        (0..b.len())
+            .any(|j| segments_intersect_2d(a[i], a[(i + 1) % a.len()], b[j], b[(j + 1) % b.len()]))
+    })
+}
+
 /// Extrude a 2D polygon with arbitrary inner holes along Z in `[z0, z1]` into a 100% watertight solid!
 /// Uses mutual-visibility hole bridging (sorted by rightmost hole vertex) + ear-clipping triangulation.
 pub fn make_extrude_2d_with_holes(
@@ -403,10 +486,16 @@ pub fn make_extrude_2d_with_holes(
     if holes_in.len() > 32 {
         return Err("extrude2d exceeds maximum of 32 holes".into());
     }
-    let (z_lo, z_hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
-    if (z_hi - z_lo).abs() < 1e-6 {
-        return Err("extrude2d height must be non-zero".into());
+    if !z0.is_finite() || !z1.is_finite() {
+        return Err("extrude2d elevations must be finite".into());
     }
+    let (z_lo, z_hi) = if z0 <= z1 { (z0, z1) } else { (z1, z0) };
+    let height = z_hi - z_lo;
+    if !height.is_finite() || height < 1e-6 {
+        return Err("extrude2d height must be finite and non-zero".into());
+    }
+
+    validate_loop_2d(outer_in, "outer polygon")?;
 
     let mut outer = outer_in.to_vec();
     if poly_area_2d(&outer) < 0.0 {
@@ -414,13 +503,29 @@ pub fn make_extrude_2d_with_holes(
     }
 
     let mut holes: Vec<Vec<(f64, f64)>> = Vec::with_capacity(holes_in.len());
-    for h in holes_in {
+    for (hole_index, h) in holes_in.iter().enumerate() {
         if h.len() < 3 {
-            return Err("each hole polygon must have >= 3 points".into());
+            return Err(format!("extrude2d hole {hole_index} must have >= 3 points"));
         }
+        validate_loop_2d(h, &format!("hole {hole_index}"))?;
         let mut hv = h.clone();
         if poly_area_2d(&hv) > 0.0 {
             hv.reverse(); // CW for inner holes
+        }
+        if !pt_in_poly_2d(hv[0], &outer) || loops_intersect_2d(&outer, &hv) {
+            return Err(format!(
+                "extrude2d hole {hole_index} must lie strictly inside the outer polygon"
+            ));
+        }
+        for (previous_index, prev) in holes.iter().enumerate() {
+            if loops_intersect_2d(prev, &hv)
+                || pt_in_poly_2d(hv[0], prev)
+                || pt_in_poly_2d(prev[0], &hv)
+            {
+                return Err(format!(
+                    "extrude2d hole {hole_index} must be disjoint and non-nested with hole {previous_index}"
+                ));
+            }
         }
         holes.push(hv);
     }
@@ -517,6 +622,11 @@ pub fn make_extrude_2d_with_holes(
     // Triangulate top cap (CCW -> +Z) and bottom cap (CW -> -Z)
     let top_tris = ear_clip_2d(&stitched_pts, &stitched_top);
     let bot_tris = ear_clip_2d(&stitched_pts, &stitched_bot);
+    let boundary_vertices = outer.len() + holes.iter().map(Vec::len).sum::<usize>();
+    let expected_tris = boundary_vertices + 2 * holes.len() - 2;
+    if top_tris.len() != expected_tris || bot_tris.len() != expected_tris {
+        return Err("extrude2d could not triangulate the polygon and holes completely".into());
+    }
     let s_top = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z_hi), Vec3::Z));
     let s_bot = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z_lo), -Vec3::Z));
     let side_count = m.faces.len();
