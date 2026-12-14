@@ -540,7 +540,7 @@ fn validate_glb_bytes(bytes: &[u8]) -> Result<()> {
         };
         for prim in prims {
             let mode = glb_opt_u64_usize(prim, "mode", 4)?;
-            if mode != 4 {
+            if !matches!(mode, 4..=6) {
                 continue;
             }
             if let Some(pos_acc_val) = prim.get("attributes").and_then(|a| a.get("POSITION")) {
@@ -986,11 +986,16 @@ mod tests {
         };
 
         // A stride smaller than the six-byte element still fails the pre-check.
-        let invalid = build_glb(&json(r#","byteStride":4"#, 24), &[0; 36]);
-        assert!(matches!(
-            validate_glb_bytes(&invalid),
-            Err(PrintError::InvalidMesh(msg)) if msg.contains("POSITION buffer slice")
-        ));
+        for mode in 4..=6 {
+            let mut doc: serde_json::Value =
+                serde_json::from_str(&json(r#","byteStride":4"#, 24)).expect("fixture");
+            doc["meshes"][0]["primitives"][0]["mode"] = mode.into();
+            let invalid = build_glb(&doc.to_string(), &[0; 36]);
+            assert!(matches!(
+                validate_glb_bytes(&invalid),
+                Err(PrintError::InvalidMesh(msg)) if msg.contains("POSITION buffer slice")
+            ));
+        }
 
         // Each vertex is 6 bytes padded to a stride of 8, or tightly packed at the buffer's end.
         for (stride, pad) in [(r#","byteStride":8"#, 2usize), ("", 0)] {

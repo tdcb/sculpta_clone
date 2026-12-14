@@ -428,6 +428,49 @@ fn assemble_glb(json: &serde_json::Value, bin: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn glb_triangle_fans_keep_the_first_index_and_corner_attributes() {
+    use sculta_core::import::read_glb_bytes_with_opts;
+    use serde_json::json;
+
+    let square = [0f32, 0., 0., 1., 0., 0., 1., 1., 0., 0., 1., 0.];
+    let mut bin: Vec<u8> = square.into_iter().flat_map(f32::to_le_bytes).collect();
+    // Start at the second vertex, repeat one rim index, then pad to a multiple of four.
+    bin.extend_from_slice(&[1, 2, 2, 3, 0, 0, 0, 0]);
+    for indexed in [false, true] {
+        let mut prim = json!({"mode":6, "attributes":{"POSITION":0,"COLOR_0":0,"TEXCOORD_0":1}});
+        if indexed {
+            prim["indices"] = json!(2);
+        }
+        let doc = json!({
+            "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+            "nodes":[{"mesh":0,"scale":[-1,1,1]}], "meshes":[{"primitives":[prim]}],
+            "buffers":[{"byteLength":bin.len()}],
+            "bufferViews":[{"buffer":0,"byteLength":48,"byteStride":12},
+                           {"buffer":0,"byteOffset":48,"byteLength":5}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3",
+                          "min":[0,0,0],"max":[1,1,0]},
+                         {"bufferView":0,"componentType":5126,"count":4,"type":"VEC2"},
+                         {"bufferView":1,"componentType":5121,"count":5,"type":"SCALAR"}]
+        });
+        let mesh = read_glb_bytes_with_opts(&assemble_glb(&doc, &bin), Some(false)).expect("fan");
+        let hub = if indexed { -Vec3::X } else { Vec3::ZERO };
+        assert_eq!(mesh.faces.len(), 2);
+        for (fi, face) in mesh.faces.iter().enumerate() {
+            assert_eq!(mesh.verts[face.verts[0]], hub);
+            assert!(mesh.face_normal(fi).z > 0.99);
+            for (i, &vi) in face.verts.iter().enumerate() {
+                let p = mesh.verts[vi];
+                let (u, v) = (-p.x as f32, p.y as f32);
+                assert_eq!(face.uvs[i], [u, 1.0 - v]);
+                for (actual, expected) in face.colors[i].iter().zip([u, v, 0.]) {
+                    assert!((*actual - expected).abs() < 1e-6);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn test_glb_import_keeps_texcoord0_through_a_round_trip() {
     // glTF 2.0 "Vertex Attributes": TEXCOORD_n is VEC2 float32, unorm8 or unorm16. An imported UV
     // layout is the artist's: it has to come back out unchanged, not be dropped or regenerated.

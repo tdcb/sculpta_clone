@@ -941,9 +941,9 @@ pub(crate) fn read_glb_geometry(
         let Some(prims) = mobj.get("primitives").and_then(|v| v.as_array()) else { continue };
         let flip_winding = mat4_det3(&world_m) < 0.0;
         for prim in prims {
-            // TRIANGLES (default) or TRIANGLE_STRIP.
+            // TRIANGLES (default), TRIANGLE_STRIP or TRIANGLE_FAN.
             let mode = prim.get("mode").and_then(|v| v.as_u64()).unwrap_or(4);
-            if !matches!(mode, 4 | 5) {
+            if !matches!(mode, 4..=6) {
                 continue;
             }
             let Some(pos_acc_i) = prim.get("attributes").and_then(|a| a.get("POSITION")).and_then(|v| v.as_u64()) else {
@@ -1249,17 +1249,24 @@ pub(crate) fn read_glb_geometry(
             };
 
             // Strip parity advances even across degenerate connector triangles.
-            let stride = if mode == 5 { 1 } else { 3 };
-            for (i, tri_local) in local_indices.windows(3).step_by(stride).enumerate() {
+            let stride = if mode == 4 { 3 } else { 1 };
+            for (i, window) in local_indices.windows(3).step_by(stride).enumerate() {
                 if face_count >= MAX_IMPORT_FACES {
                     return Err(format!("GLB exceeds max face budget ({MAX_IMPORT_FACES})"));
                 }
-                let tri = [local_v[tri_local[0]], local_v[tri_local[1]], local_v[tri_local[2]]];
+                // Fans keep the first index as their hub and advance only the rim.
+                let first = if mode == 6 {
+                    local_indices[0]
+                } else {
+                    window[0]
+                };
+                let tri_local = [first, window[1], window[2]];
+                let tri = tri_local.map(|index| local_v[index]);
                 if tri[0] != tri[1] && tri[1] != tri[2] && tri[2] != tri[0] {
                     let (ordered, col_ord) = if flip_winding ^ (mode == 5 && i % 2 != 0) {
                         ([tri[0], tri[2], tri[1]], [tri_local[0], tri_local[2], tri_local[1]])
                     } else {
-                        ([tri[0], tri[1], tri[2]], [tri_local[0], tri_local[1], tri_local[2]])
+                        (tri, tri_local)
                     };
                     face_count += 1;
                     let fi = out.add_face(SmallVec::from_slice(&ordered), 0, Some("imported"));
