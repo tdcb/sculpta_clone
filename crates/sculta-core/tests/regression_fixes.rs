@@ -22,6 +22,36 @@ fn parse_glb(bytes: &[u8]) -> (serde_json::Value, &[u8]) {
 }
 
 #[test]
+fn tiny_concave_faces_keep_their_notch_in_both_triangulation_paths() {
+    // Starting at (3, 0) makes a triangle fan cross the missing 2 x 2 corner.
+    let outline = [(3., 0.), (3., 1.), (1., 1.), (1., 3.), (0., 3.), (0., 0.)];
+    for scale in [1.0, 1e-7] {
+        let mut mesh = PolyMesh::new();
+        mesh.add_vert(Vec3::ZERO); // Ensure corner and vertex indices differ.
+        for (x, y) in outline {
+            mesh.add_vert(Vec3::new(x * scale, y * scale, 0.));
+        }
+        let fi = mesh.add_face(vec![1, 2, 3, 4, 5, 6], 1, None);
+        let direct = mesh.triangulate_face(fi);
+        let corners = mesh.triangulate_face_corners(fi);
+        assert_eq!(direct.len(), 4);
+        assert_eq!(corners.len(), direct.len());
+        let mut area = 0.0;
+        for (tri, corner) in direct.iter().zip(corners) {
+            assert_eq!(*tri, corner.map(|i| mesh.faces[fi].verts[i]));
+            let [a, b, c] = tri.map(|i| mesh.verts[i] / scale);
+            let twice_area = (b - a).cross(c - a).z;
+            assert!(
+                twice_area > 0.0,
+                "reversed or flat triangle {tri:?} at {scale}"
+            );
+            area += 0.5 * twice_area;
+        }
+        assert!((area - 5.0).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn test_zero_length_normals_repaired_and_shifted_newell_accurate() {
     // Box far from origin with an intentional collinear stitch triangle attached
     let mut mesh = make_box(1.0, 1.0, 1.0, 1);

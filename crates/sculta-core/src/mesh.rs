@@ -1145,10 +1145,15 @@ impl PolyMesh {
         let v_axis = normal.cross(u_axis).normalized();
         let origin = self.verts[fv[0]];
         let mut pts2d: SmallVec<[(f64, f64); 16]> = SmallVec::with_capacity(n);
+        let mut radius_sq = 0.0_f64;
         for &vi in fv {
             let d = self.verts[vi] - origin;
+            radius_sq = radius_sq.max(d.len_sq());
             pts2d.push((d.dot(u_axis), d.dot(v_axis)));
         }
+        // Both ear predicates compare signed areas. Shrink the tolerance with small
+        // faces, without loosening the existing threshold for larger ones.
+        let area_eps = 1e-12 * radius_sq.min(1.0);
         let mut poly: SmallVec<[usize; 16]> = (0..n).collect();
         let mut guard = n * n + 10;
         while poly.len() > 3 && guard > 0 {
@@ -1163,7 +1168,7 @@ impl PolyMesh {
                 let b = pts2d[curr];
                 let c = pts2d[next];
                 let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
-                if cross <= 1e-12 {
+                if cross <= area_eps {
                     continue;
                 }
                 let (v_prev, v_curr, v_next) = (fv[prev], fv[curr], fv[next]);
@@ -1173,7 +1178,7 @@ impl PolyMesh {
                     if vj == v_prev || vj == v_curr || vj == v_next {
                         continue;
                     }
-                    if point_in_tri_2d(pts2d[cj], a, b, c) {
+                    if point_in_tri_2d(pts2d[cj], a, b, c, area_eps) {
                         any_inside = true;
                         break;
                     }
@@ -1427,71 +1432,12 @@ impl PolyMesh {
             return out;
         }
 
-        // General ear-clipping projected onto face normal plane
-        let normal = self.face_normal(fi);
-        if normal.len_sq() < 1e-18 {
-            return out;
+        // Use the same ear decisions as the UV and vertex-color export path.
+        let mut triangles = self.triangulate_face_corners(fi);
+        for tri in &mut triangles {
+            *tri = tri.map(|corner| fv[corner]);
         }
-        let u_axis = if normal.x.abs() < 0.9 {
-            normal.cross(Vec3::X).normalized()
-        } else {
-            normal.cross(Vec3::Y).normalized()
-        };
-        let v_axis = normal.cross(u_axis).normalized();
-        let origin = self.verts[fv[0]];
-
-        let proj = |vi: usize| -> (f64, f64) {
-            let d = self.verts[vi] - origin;
-            (d.dot(u_axis), d.dot(v_axis))
-        };
-
-        let mut poly: Vec<usize> = fv.iter().copied().collect();
-        let mut guard = poly.len() * poly.len() + 10;
-        while poly.len() > 3 && guard > 0 {
-            guard -= 1;
-            let m = poly.len();
-            let mut clipped = false;
-            for i in 0..m {
-                let prev = poly[(i + m - 1) % m];
-                let curr = poly[i];
-                let next = poly[(i + 1) % m];
-                let a = proj(prev);
-                let b = proj(curr);
-                let c = proj(next);
-                let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
-                if cross <= 1e-12 {
-                    continue;
-                }
-                let mut any_inside = false;
-                for &vj in &poly[..m] {
-                    if vj == prev || vj == curr || vj == next {
-                        continue;
-                    }
-                    if point_in_tri_2d(proj(vj), a, b, c) {
-                        any_inside = true;
-                        break;
-                    }
-                }
-                if !any_inside {
-                    out.push([prev, curr, next]);
-                    poly.remove(i);
-                    clipped = true;
-                    break;
-                }
-            }
-            if !clipped {
-                // Fallback fan if polygon is slightly non-planar
-                for i in 1..(poly.len() - 1) {
-                    out.push([poly[0], poly[i], poly[i + 1]]);
-                }
-                poly.clear();
-                break;
-            }
-        }
-        if poly.len() == 3 {
-            out.push([poly[0], poly[1], poly[2]]);
-        }
-        out
+        triangles
     }
 
     pub fn triangulated(&self) -> PolyMesh {
@@ -2027,11 +1973,11 @@ fn weld_remap(verts: &[Vec3], tol: f64) -> WeldRemap {
         indexed_at,
     }
 }
-fn point_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> bool {
+fn point_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64), eps: f64) -> bool {
     let s1 = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
     let s2 = (c.0 - b.0) * (p.1 - b.1) - (c.1 - b.1) * (p.0 - b.0);
     let s3 = (a.0 - c.0) * (p.1 - c.1) - (a.1 - c.1) * (p.0 - c.0);
-    s1 >= -1e-12 && s2 >= -1e-12 && s3 >= -1e-12
+    s1 >= -eps && s2 >= -eps && s3 >= -eps
 }
 
 #[cfg(test)]
